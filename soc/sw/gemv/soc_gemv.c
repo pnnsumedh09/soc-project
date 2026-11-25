@@ -8,6 +8,7 @@
 #include "soc_gemv_backend.h"
 #include "soc_repack.h"
 
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -81,8 +82,8 @@ static void init_once(void)
 {
     g_enabled     = env_flag("SOC_GEMV", 1);
     g_verify      = env_flag("SOC_GEMV_VERIFY", 0);
-    g_print_stats = env_flag("SOC_GEMV_STATS", 0);
-    g_strict      = env_flag("SOC_GEMV_STRICT", 0);
+    g_print_stats = env_flag("SOC_GEMV_STATS", 1);
+    g_strict      = env_flag("SOC_GEMV_STRICT", 1);
 
     const char *name = getenv("SOC_GEMV_BACKEND");
     if (!name || !*name) {
@@ -106,11 +107,19 @@ static void init_once(void)
         g_enabled = 0;
     }
 
-    if (g_enabled && g_be->init() != 0) {
-        fprintf(stderr, "soc_gemv: backend '%s' init failed\n", g_be->name);
-        if (g_strict)
-            abort();
-        g_enabled = 0;
+    if (g_enabled) {
+        errno = 0;
+        int init_rc = g_be->init();
+        if (init_rc != 0) {
+            int saved_errno = errno;
+            fprintf(stderr,
+                    "soc_gemv: backend '%s' init failed: rc=%d errno=%d (%s)\n",
+                    g_be->name, init_rc, saved_errno,
+                    saved_errno ? strerror(saved_errno) : "none");
+            if (g_strict)
+                abort();
+            g_enabled = 0;
+        }
     }
 
     fprintf(stderr, "soc_gemv: %s (backend=%s verify=%d stats=%d strict=%d)\n",
