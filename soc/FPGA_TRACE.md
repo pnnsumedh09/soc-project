@@ -15,9 +15,10 @@ diagnostics; use the new `build-ultra96-q4-debug/bin/` outputs for this test.
 
 ## Trace events
 
-The submission branch disables verbose stderr tracing by default. Use
-`SOC_GEMV_TRACE=1` to enable progress messages; errors and the bandwidth summary
-still print with tracing disabled. Logging and flushing affect timing.
+The submission branch enables verbose stderr tracing by default for grader
+diagnostics. No environment flag is required. `SOC_GEMV_TRACE=0` explicitly
+disables progress messages; errors and the bandwidth summary still print.
+Logging and flushing affect timing.
 Rebuild llama-cli/llama-server to use it. The hardware and register map are unchanged.
 
 Each line starts with `[soc-fpga] pid=... call=... time=... event=...`.

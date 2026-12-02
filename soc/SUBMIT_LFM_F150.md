@@ -17,9 +17,16 @@ the full benchmark ran; its score, elapsed time and exit status have not yet
 been provided in this chat.
 
 Submission defaults: Q4 hardware support enabled on Linux AArch64; offload on,
-verification off, tracing off, aggregate stats on, bandwidth summaries on,
+verification off, full tracing on, aggregate stats on, bandwidth summaries on,
 strict backend initialization/job errors on. Explicit environment overrides
 still work. Q6_K operations use the normal CPU path even in strict mode.
+
+Full tracing is enabled in the source so the grader's default build/run prints
+hook decisions, initialization stages, FPGA submission/completion, CPU routing,
+and errors without runtime flags. These logs go to stderr and are flushed.
+The grader may display only an excerpt of its captured server log. This
+diagnostic submission includes logging overhead; the previous performance
+benchmark explicitly disabled tracing.
 
 The HLS source and register interface are unchanged. Fresh F150 HLS/RTL
 co-simulation passed with compute II=1. The user reported a successful fresh
