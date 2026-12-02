@@ -106,9 +106,15 @@ void llama_model_lfm2::load_arch_tensors(llama_model_loader &) {
             layer.ffn_up_exps     = create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS, "weight", i),   {n_embd, hparams.n_ff_exp(), n_expert}, 0);
             layer.ffn_exp_probs_b = create_tensor(tn(LLM_TENSOR_FFN_EXP_PROBS_B, "bias", i), {n_expert}, 0);
         } else {  // dense
-            layer.ffn_gate = create_tensor(tn(LLM_TENSOR_FFN_GATE, "weight", i), {n_embd,   n_ff}, 0);
+            if (!hparams.n_layer_decision) {
+                layer.lfm2_ffn_gate_up = create_tensor(tn(LLM_TENSOR_LFM2_FFN_GATE_UP, "weight", i),
+                        {n_embd, 2 * n_ff}, TENSOR_NOT_REQUIRED);
+            }
+            if (!layer.lfm2_ffn_gate_up) {
+                layer.ffn_gate = create_tensor(tn(LLM_TENSOR_FFN_GATE, "weight", i), {n_embd, n_ff}, 0);
+                layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), {n_embd, n_ff}, 0);
+            }
             layer.ffn_down = create_tensor(tn(LLM_TENSOR_FFN_DOWN, "weight", i), {  n_ff, n_embd}, 0);
-            layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), {n_embd,   n_ff}, 0);
         }
 
         // for operator_norm
@@ -235,7 +241,7 @@ llama_model_lfm2::graph<iswa>::graph(const llm_graph_params & params) :
 
         ggml_tensor * ffn_out =
             is_moe_layer ? build_lfm_moe_ffn(ffn_norm_out, il) : build_lfm_dense_ffn(ffn_norm_out, il);
-        cb(ffn_norm_out, "model.layers.{}.ffn_out", il);
+        cb(ffn_out, "model.layers.{}.ffn_out", il);
 
         cur = ggml_add(ctx0, cur, ffn_out);
 

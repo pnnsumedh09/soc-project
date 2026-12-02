@@ -97,6 +97,12 @@ ggml_tensor * llm_build_lfm_base::build_lfm_dense_ffn(ggml_tensor * cur,
     GGML_ASSERT(!model.layers[il].ffn_up_b);
     GGML_ASSERT(!model.layers[il].ffn_gate_b);
     GGML_ASSERT(!model.layers[il].ffn_down_b);
+    const auto & layer = model.layers[il];
+    if (layer.lfm2_ffn_gate_up) {
+        auto * gate_up = build_lora_mm(layer.lfm2_ffn_gate_up, cur);
+        cb(gate_up, "lfm2_ffn_gate_up", il);
+        return build_lora_mm(layer.ffn_down, ggml_swiglu(ctx0, gate_up), layer.ffn_down_s);
+    }
     return build_ffn(cur,
         model.layers[il].ffn_up,   NULL, model.layers[il].ffn_up_s,
         model.layers[il].ffn_gate, NULL, model.layers[il].ffn_gate_s,

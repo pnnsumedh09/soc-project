@@ -3203,6 +3203,8 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
     GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
 #endif
 
+    const char * trace_env = state->ith == 0 ? getenv("LFM_CPU_TRACE") : NULL;
+    const bool trace = trace_env && strcmp(trace_env, "1") == 0;
     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
 
@@ -3217,6 +3219,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
 
         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
         // Try fused ops, fall back to normal compute
+        const int64_t start_us = trace ? ggml_time_us() : 0;
         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
         if (n_fused > 0) {
             node_n += n_fused;
@@ -3232,6 +3235,14 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
 
         if (node_n + 1 < cgraph->n_nodes) {
             ggml_barrier(state->threadpool);
+        }
+        if (trace) {
+            // Inclusive worker-zero time through the normal inter-node barrier.
+            // The terminal node has no such barrier and is a lower bound.
+            fprintf(stderr, "lfm_cpu op=%s name=%s src0=%s rows=%lld cols=%lld group=%d us=%lld terminal=%d\n",
+                    ggml_op_name(node->op), node->name, node->src[0] ? node->src[0]->name : "-",
+                    (long long) node->ne[0], (long long) node->ne[1], 1 + n_fused,
+                    (long long) (ggml_time_us() - start_us), node_n + 1 == cgraph->n_nodes);
         }
     }
 

@@ -341,6 +341,7 @@ struct llama_layer {
 
     // ff
     struct ggml_tensor * ffn_gate     = nullptr; // w1
+    struct ggml_tensor * lfm2_ffn_gate_up = nullptr; // packed [gate rows; up rows]
     struct ggml_tensor * ffn_down     = nullptr; // w2
     struct ggml_tensor * ffn_up       = nullptr; // w3
     struct ggml_tensor * ffn_gate_enc = nullptr;
