@@ -484,9 +484,9 @@ static void run_shared_dataflow(
 #pragma HLS INLINE off
 #pragma HLS DATAFLOW
 #endif
-    // One physical FIFO set feeds both schedules. Depth 152 holds one
-    // maximum-width row per lane; as compute consumes the current row, the
-    // producer refills the released entries with the following row.
+    // Two maximum-width rows per lane let the loader prefetch the next
+    // row-interleaved group while compute drains the current group. Test
+    // whether this removes the K=4608 FFN-down group-transition stalls.
     hls::stream<soc_gemm_word> q0_fifo[SOC_GEMM_HW_N_TILE];
 #if SOC_GEMM_WEIGHT_BITS == 8
     hls::stream<soc_gemm_word> q1_fifo[SOC_GEMM_HW_N_TILE];
@@ -495,13 +495,13 @@ static void run_shared_dataflow(
     hls::stream<shared_output_packet> output_fifo;
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS ARRAY_PARTITION variable=q0_fifo complete dim=1
-#pragma HLS STREAM variable=q0_fifo depth=152
+#pragma HLS STREAM variable=q0_fifo depth=304
 #if SOC_GEMM_WEIGHT_BITS == 8
 #pragma HLS ARRAY_PARTITION variable=q1_fifo complete dim=1
-#pragma HLS STREAM variable=q1_fifo depth=152
+#pragma HLS STREAM variable=q1_fifo depth=304
 #endif
 #pragma HLS ARRAY_PARTITION variable=scale_fifo complete dim=1
-#pragma HLS STREAM variable=scale_fifo depth=152
+#pragma HLS STREAM variable=scale_fifo depth=304
 #pragma HLS STREAM variable=output_fifo depth=16
 #endif
 
