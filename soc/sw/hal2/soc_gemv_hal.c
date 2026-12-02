@@ -17,14 +17,17 @@ int soc_gemv_hal_run(soc_gemv_hal *h, const soc_gemv_job *j,
         return fail(EINVAL);
     *status = UINT32_MAX;
     if (h->poisoned) return fail(EIO);
+    uint32_t columns = j->n & ~SOC_SWIGLU_FLAG;
+    int fused = (j->n & SOC_SWIGLU_FLAG) != 0;
+    if (fused && (SOC_GEMM_WEIGHT_BITS != 4 || (j->rows & 1u))) return fail(EINVAL);
     if (!j->rows || j->rows > SOC_GEMV_MAX_ROWS || !j->nb || j->nb > SOC_GEMV_MAX_NB ||
-        !j->n || j->n > SOC_GEMV_MAX_N)
+        !columns || columns > SOC_GEMV_MAX_N)
         return fail(EINVAL);
     uint64_t a[] = {j->quants, j->scales, j->x, j->y};
     uint64_t n[] = {(uint64_t)j->rows * j->nb * SOC_WEIGHT_QUANT_BYTES,
                     (uint64_t)j->rows * j->nb * 2,
-                    (uint64_t)j->n * j->nb * 34,
-                    (uint64_t)j->n * j->rows * 4};
+                    (uint64_t)columns * j->nb * 34,
+                    (uint64_t)columns * (fused ? j->rows / 2 : j->rows) * 4};
     const unsigned align[] = {16, 2, 1, 4};
     for (unsigned i = 0; i < 4; ++i) {
         if (a[i] % align[i] || a[i] > UINT64_MAX - n[i]) return fail(EINVAL);

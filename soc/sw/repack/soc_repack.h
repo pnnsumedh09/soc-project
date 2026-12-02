@@ -33,6 +33,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "../../hw/common/soc_swiglu.h"
 
 #ifdef __cplusplus
 extern "C" {

@@ -9,6 +9,7 @@
 #include "soc_gemv_backend.h"
 
 #include <stdlib.h>
+#include <math.h>
 
 static int emul_init(void)
 {
@@ -49,10 +50,21 @@ static int emul_run(const soc_q8r_mat *m, uint64_t q_dev, uint64_t s_dev,
 {
     (void)q_dev;
     (void)s_dev;
+    int fused = (columns & SOC_SWIGLU_FLAG) != 0;
+    columns &= ~SOC_SWIGLU_FLAG;
+    if (fused && (SOC_GEMM_WEIGHT_BITS != 4 || (m->rows & 1u))) return -1;
     for (uint32_t col = 0; col < columns; ++col) {
         const unsigned char *x = (const unsigned char *)x_q8_0 +
                                  (size_t)col * m->nb * SOC_Q8_0_BLOCK_BYTES;
-        soc_q8r_gemv_ref(m, x, y + (size_t)col * m->rows);
+        if (fused) {
+            for (uint32_t r = 0; r < m->rows; r += 2) {
+                float gate = soc_q8r_row_dot(m, r, x);
+                float up = soc_q8r_row_dot(m, r+1, x);
+                y[((size_t)col*m->rows+r)/2] = (gate / (1.f + expf(-gate))) * up;
+            }
+        } else {
+            soc_q8r_gemv_ref(m, x, y + (size_t)col * m->rows);
+        }
     }
     return 0;
 }

@@ -58,6 +58,10 @@ int soc_gemv_enabled(void);
  *   ref_vec_dot  llama.cpp's Q8_0 vec_dot (fallback and verification); may be NULL
  */
 #if SOC_GEMM_WEIGHT_BITS == 4
+int soc_swiglu_enabled(void);
+// Returns 1 only if the fused result was written. Otherwise run the original graph.
+int soc_try_swiglu(const void *gate, const void *up, size_t stride, int64_t rows,
+                   int64_t k, int64_t columns, const void *x, float *y);
 void soc_gemm_q4_0(const void *w, size_t w_row_stride, int64_t rows, int64_t k,
                    int64_t columns, const void *x, float *y,
                    soc_vec_dot_fn ref_vec_dot);
@@ -76,6 +80,7 @@ void soc_gemv_q8_0(const void *w, size_t w_row_stride, int64_t rows, int64_t n,
 #endif
 
 typedef struct soc_gemv_stats {
+    uint64_t fused_decode, fused_prefill, fused_verified;
     uint64_t calls;            /* offloaded calls (backend run succeeded) */
     uint64_t gemv_calls;       /* successful calls with N == 1             */
     uint64_t gemm_calls;       /* successful calls with N > 1              */

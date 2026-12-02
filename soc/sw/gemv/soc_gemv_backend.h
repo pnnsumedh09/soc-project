@@ -44,6 +44,8 @@ typedef struct soc_gemv_backend {
     /* Y[m,n] = W[m,k] X[k,n]. q_dev / s_dev are the device addresses of
      * m->quants / m->scales. x_q8_0 contains columns*m->nb native Q8_0
      * blocks (34 B each), and y contains columns*m->rows floats.
+     * With SOC_SWIGLU_FLAG in columns, strip the flag for all buffer sizes.
+     * Rows alternate gate/up; y has half as many rows per column.
      * Returns 0 on success; nonzero makes the caller fall back to the CPU. */
     int  (*run)(const soc_q8r_mat *m, uint64_t q_dev, uint64_t s_dev,
                 const void *x_q8_0, float *y, uint32_t columns);

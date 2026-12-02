@@ -309,13 +309,17 @@ static int sync_to_device_backend(void *handle, size_t bytes) {
 }
 static int run_job(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, float *y,
                    uint32_t columns) {
+    uint32_t wire_n = columns;
+    int fused = (columns & SOC_SWIGLU_FLAG) != 0;
+    columns &= ~SOC_SWIGLU_FLAG;
+    if (fused && (SOC_GEMM_WEIGHT_BITS != 4 || !m || (m->rows & 1u))) return fail(EINVAL);
     if (!g.ready || !m || !x || !y || !m->rows || m->rows > SOC_GEMV_MAX_ROWS ||
         !m->nb || m->nb > SOC_GEMV_MAX_NB || !columns || columns > SOC_GEMV_MAX_N)
         return fail(EINVAL);
     size_t qb = (size_t)m->rows * m->nb * SOC_WEIGHT_QUANT_BYTES;
     size_t sb = (size_t)m->rows * m->nb * 2;
     size_t xb = (size_t)columns * m->nb * 34;
-    size_t yb = (size_t)columns * m->rows * sizeof(float);
+    size_t yb = (size_t)columns * (fused ? m->rows / 2 : m->rows) * sizeof(float);
     buffer *w = lookup(m->quants, q, qb), *scales = lookup(m->scales, s, sb);
     if (!w || !scales) return fail(EINVAL);
     if (ensure_work_buffers(xb, yb)) return -1;
@@ -326,7 +330,7 @@ static int run_job(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, 
     int sync_rc = synchronize(g.x, XCL_BO_SYNC_BO_TO_DEVICE, xb);
     profile_end(PROFILE_X_SYNC, tick);
     if (sync_rc) return -1;
-    soc_gemv_job job = {q, s, g.x->device, g.y->device, m->rows, m->nb, columns};
+    soc_gemv_job job = {q, s, g.x->device, g.y->device, m->rows, m->nb, wire_n};
     tick = profile_start();
     int marker_rc = marker('1');
     profile_end(PROFILE_OWNERSHIP, tick);

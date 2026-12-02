@@ -1,4 +1,5 @@
 #include "gemm.h"
+#include "soc_swiglu.h"
 
 #include <algorithm>
 #include <cmath>
@@ -86,7 +87,7 @@ static void put_half(uint8_t *dst, uint16_t value) {
     dst[1] = (uint8_t)(value >> 8);
 }
 
-static void run_shape(uint32_t m, uint32_t nb, uint32_t n) {
+static void run_shape(uint32_t m, uint32_t nb, uint32_t n, bool fused = false) {
     const uint32_t weight_type = SOC_GEMM_WEIGHT_BITS;
     static const uint16_t scales[] = {
         0x0001, 0x0400, 0x3000, 0x3800, 0x3c00, 0x4000, 0xb800
@@ -111,6 +112,9 @@ static void run_shape(uint32_t m, uint32_t nb, uint32_t n) {
     for (size_t block = 0; block < blocks; ++block) {
         w_scales[block] = scales[random_u32() %
                                  (sizeof(scales) / sizeof(scales[0]))];
+        // Include gates around zero, where sigmoid curvature matters most.
+        if (fused && block % 3 && (block / nb) % 2 == 0)
+            w_scales[block] = 0x1000;
         for (int j = 0; j < 32; ++j) {
             w_values[block * 32 + j] = weight_type == 4
                 ? (uint8_t)(random_u32() & 0x0fu)
@@ -159,9 +163,16 @@ static void run_shape(uint32_t m, uint32_t nb, uint32_t n) {
         }
     }
 
+    if (fused) {
+        for (size_t i = 0; i < expected.size()/2; ++i) {
+            float gate = expected[2*i];
+            expected[i] = (gate / (1.0f + std::exp(-gate))) * expected[2*i+1];
+        }
+        expected.resize(expected.size()/2);
+    }
     uint32_t status = 0xffffffffu;
     soc_gemm_hw(w_quants.data(), w_scales.data(), x_native.data(),
-                output.data() + 1, m, nb, n, status);
+                output.data() + 1, m, nb, n | (fused ? SOC_SWIGLU_FLAG : 0u), status);
 
     int before = failures;
     if (status != SOC_GEMM_HW_OK) {
@@ -170,7 +181,9 @@ static void run_shape(uint32_t m, uint32_t nb, uint32_t n) {
         ++failures;
     }
     for (size_t i = 0; i < expected.size(); ++i) {
-        if (float_bits(output[i + 1]) != float_bits(expected[i])) {
+        if (fused ? !(std::fabs(output[i+1] - expected[i]) <=
+                      SOC_SWIGLU_ATOL + SOC_SWIGLU_RTOL * std::fabs(expected[i]))
+                  : float_bits(output[i + 1]) != float_bits(expected[i])) {
             if (failures - before < 5) {
                 std::fprintf(stderr,
                              "FAIL Q%u_0 M=%u K=%u N=%u index=%zu got=%08x expected=%08x\n",
@@ -180,7 +193,7 @@ static void run_shape(uint32_t m, uint32_t nb, uint32_t n) {
             ++failures;
         }
     }
-    if (output.front() != canary || output.back() != canary) {
+    if (output.front() != canary || output[expected.size()+1] != canary || output.back() != canary) {
         std::fprintf(stderr, "FAIL Q%u_0 output canary M=%u K=%u N=%u\n",
                      weight_type, m, 32 * nb, n);
         ++failures;
@@ -196,6 +209,12 @@ static void bad_shapes() {
     std::vector<uint8_t> x(TB_ACTIVATION_DEPTH, 0);
     std::vector<float> y(TB_OUTPUT_DEPTH, 123.0f);
     uint32_t status = 0;
+    soc_gemm_hw(w.data(), s.data(), x.data(), y.data(),
+                3, 1, SOC_SWIGLU_FLAG | 1u, status);
+    if (status != SOC_GEMM_HW_BAD_SHAPE || y[0] != 123.0f) {
+        std::fprintf(stderr, "FAIL odd fused row count\n");
+        ++failures;
+    }
     soc_gemm_hw(w.data(), s.data(), x.data(), y.data(),
                 1, 0, 1, status);
     if (status != SOC_GEMM_HW_BAD_SHAPE || y[0] != 123.0f) {
@@ -214,6 +233,15 @@ int main() {
     for (unsigned i = 0; i < sizeof(shapes) / sizeof(shapes[0]); ++i) {
         run_shape(shapes[i][0], shapes[i][1], shapes[i][2]);
     }
+#if SOC_GEMM_WEIGHT_BITS == 4
+    std::puts("Fused SwiGLU tests");
+    run_shape(2, 1, 1, true);
+    run_shape(34, 32, 1, true);
+    run_shape(16, 152, 1, true);
+    run_shape(6, 3, 17, true);
+    run_shape(4, 2, 32, true);
+    run_shape(3, 7, 2); // return to ordinary GEMM
+#endif
     bad_shapes();
     std::printf("Q%u_0 GEMM C-SIM %s; failures=%d\n",
                 SOC_GEMM_WEIGHT_BITS,

@@ -285,6 +285,8 @@ if {abs($actual_period - 1000.0 / $mhz) > 0.005} {
 }
 report_clocks -file "$work/clocks.rpt"
 report_timing_summary -file "$work/timing_summary.rpt"
+report_timing -delay_type max -max_paths 20 -file "$work/setup_paths.rpt"
+report_timing -delay_type min -max_paths 10 -file "$work/hold_paths.rpt"
 report_utilization -file "$work/utilization.rpt"
 foreach delay_type {max min} {
     set paths [get_timing_paths -delay_type $delay_type -max_paths 1]

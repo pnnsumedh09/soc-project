@@ -200,6 +200,10 @@ static int ensure_work_buffers(size_t xb, size_t yb) {
 }
 static int fpga_run(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, float *y,
                     uint32_t columns) {
+    uint32_t wire_n = columns;
+    int fused = (columns & SOC_SWIGLU_FLAG) != 0;
+    columns &= ~SOC_SWIGLU_FLAG;
+    if (fused && (SOC_GEMM_WEIGHT_BITS != 4 || !m || (m->rows & 1u))) return fail(EINVAL);
     if (!g.ready || g.hal.poisoned) return fail(EIO);
     if (!m || !x || !y || !m->rows || m->rows > SOC_GEMV_MAX_ROWS ||
         !m->nb || m->nb > SOC_GEMV_MAX_NB || !columns || columns > SOC_GEMV_MAX_N ||
@@ -208,10 +212,10 @@ static int fpga_run(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x,
         !soc_gemv_arena_contains(&g.arena, m->scales, s, (size_t)m->rows * m->nb * 2))
         return fail(EINVAL);
     size_t xb = (size_t)columns * m->nb * 34;
-    size_t yb = (size_t)columns * m->rows * sizeof(float);
+    size_t yb = (size_t)columns * (fused ? m->rows / 2 : m->rows) * sizeof(float);
     if (ensure_work_buffers(xb, yb)) return -1;
     memcpy(g.x, x, xb);
-    soc_gemv_job j = {q, s, g.xd, g.yd, m->rows, m->nb, columns};
+    soc_gemv_job j = {q, s, g.xd, g.yd, m->rows, m->nb, wire_n};
     uint32_t status;
     if (marker('1')) { g.hal.poisoned = 1; return -1; }
     int rc = soc_gemv_hal_run(&g.hal, &j, g.timeout, &status);

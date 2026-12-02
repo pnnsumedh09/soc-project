@@ -27,17 +27,30 @@ def measure(reports, mhz):
     if len(nodes) != 1 or len(nodes[0].findall("PipelineII")) != 1:
         raise ValueError("missing or ambiguous achieved compute II")
     ii = int(nodes[0].findtext("PipelineII"))
+    epilogues = []
+    for path in reports.glob("*swiglu*_csynth.xml"):
+        tree = ET.parse(path)
+        for node in tree.findall(".//SummaryOfLoopLatency/*"):
+            if "swiglu_packets" in (node.findtext("Name") or node.tag):
+                epilogues.append((tree, node))
+    if len(epilogues) != 1 or len(epilogues[0][1].findall("PipelineII")) != 1:
+        raise ValueError("missing or ambiguous achieved SwiGLU II")
+    epilogue, node = epilogues[0]
+    sg_ii = int(node.findtext("PipelineII"))
+    sg_ns = period(epilogue, "EstimatedClockPeriod")
     target = 1000.0 / mhz
-    for root in (top, compute):
+    for root in (top, compute, epilogue):
         if abs(period(root, "TargetClockPeriod") - target) > 0.0051:
             raise ValueError("wrong HLS target")
     top_ns = period(top, "EstimatedClockPeriod")
     loop_ns = period(compute, "EstimatedClockPeriod")
-    return ii, top_ns, loop_ns, ii == 1 and max(top_ns, loop_ns) <= target
+    ok = ii == sg_ii == 1 and max(top_ns, loop_ns, sg_ns) <= target
+    return ii, top_ns, loop_ns, sg_ii, sg_ns, ok
 
 
 if __name__ == "__main__":
-    ii, top, loop, ok = measure(Path(sys.argv[1]), int(sys.argv[2]))
+    ii, top, loop, sg_ii, sg_ns, ok = measure(Path(sys.argv[1]), int(sys.argv[2]))
     print("shared_compute_slots II=%d top_ns=%s loop_ns=%s" % (ii, top, loop))
+    print("swiglu_packets II=%d estimate_ns=%s" % (sg_ii, sg_ns))
     if not ok:
-        sys.exit("Q4 requires achieved II=1 and both estimates within target")
+        sys.exit("Q4 requires both loops at achieved II=1 and all estimates within target")

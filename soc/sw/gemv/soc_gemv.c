@@ -32,6 +32,8 @@ typedef struct {
     uint32_t      rows, nb;
     unsigned char head[SOC_Q8_0_BLOCK_BYTES];/* first and last block, to detect */
     unsigned char tail[SOC_Q8_0_BLOCK_BYTES];/* reuse of the address for new data */
+    const void   *up; // optional second key; rows counts both matrices
+    unsigned char up_head[SOC_WEIGHT_BLOCK_BYTES], up_tail[SOC_WEIGHT_BLOCK_BYTES];
     soc_q8r_mat   mat;
     void         *q_handle, *s_handle;
     uint64_t      q_dev, s_dev;
@@ -46,7 +48,7 @@ static slot_t g_slots[CACHE_SLOTS];
 static pthread_once_t  g_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static int g_enabled, g_verify, g_print_stats, g_strict;
+static int g_enabled, g_verify, g_print_stats, g_strict, g_fused;
 static const soc_gemv_backend *g_be;
 static soc_gemv_stats g_st;
 
@@ -80,6 +82,7 @@ static void at_exit_handler(void)
 static void init_once(void)
 {
     g_enabled     = env_flag("SOC_GEMV", 1);
+    g_fused       = env_flag("SOC_SWIGLU", 0);
     g_verify      = env_flag("SOC_GEMV_VERIFY", 0);
     g_print_stats = env_flag("SOC_GEMV_STATS", 0);
     g_strict      = env_flag("SOC_GEMV_STRICT", 0);
@@ -187,7 +190,17 @@ static void free_slot(slot_t *s)
 static int repack_into(slot_t *s)
 {
     uint64_t t0 = now_ns();
-    int rc = soc_q8r_from_q8_0(&s->mat, s->w, s->stride);
+    int rc = 0;
+    if (s->up) {
+        for (uint32_t r = 0; r < s->rows && rc == 0; ++r) {
+            const unsigned char *base = (r & 1u) ? s->up : s->w;
+            size_t off = (size_t)r * s->nb;
+            rc = soc_q8r_pack(base + (size_t)(r/2)*s->stride, s->stride, 1, s->nb,
+                              s->mat.quants + off*SOC_WEIGHT_QUANT_BYTES, s->mat.scales + off);
+        }
+    } else {
+        rc = soc_q8r_from_q8_0(&s->mat, s->w, s->stride);
+    }
     g_st.repack_ns += now_ns() - t0;
     if (rc == 0) {
         size_t qb = soc_q8r_quants_bytes(s->rows, s->nb);
@@ -197,7 +210,8 @@ static int repack_into(slot_t *s)
             rc = -1;
     }
     if (rc == 0) {
-        fingerprint(s->w, s->stride, s->rows, s->nb, s->head, s->tail);
+        fingerprint(s->w, s->stride, s->up ? s->rows/2 : s->rows, s->nb, s->head, s->tail);
+        if (s->up) fingerprint(s->up, s->stride, s->rows/2, s->nb, s->up_head, s->up_tail);
     }
     return rc;
 }
@@ -228,12 +242,13 @@ static void fill_slot(slot_t *s)
 }
 
 /* Find or create the slot for (w, stride, rows, nb). NULL if the table is full. */
-static slot_t *lookup(const void *w, size_t stride, uint32_t rows, uint32_t nb)
+static slot_t *lookup(const void *w, const void *up, size_t stride, uint32_t rows, uint32_t nb)
 {
     size_t i = hash_ptr(w);
     for (size_t probe = 0; probe < CACHE_SLOTS; probe++, i = (i + 1) & (CACHE_SLOTS - 1)) {
         slot_t *s = &g_slots[i];
         if (s->state == SLOT_EMPTY) {
+            s->up = up;
             s->w = w;
             s->stride = stride;
             s->rows = rows;
@@ -241,11 +256,16 @@ static slot_t *lookup(const void *w, size_t stride, uint32_t rows, uint32_t nb)
             fill_slot(s);
             return s;
         }
-        if (s->w == w && s->stride == stride && s->rows == rows && s->nb == nb) {
+        if (s->up == up && s->w == w && s->stride == stride && s->rows == rows && s->nb == nb) {
             if (s->state == SLOT_READY) {
                 unsigned char head[SOC_WEIGHT_BLOCK_BYTES], tail[SOC_WEIGHT_BLOCK_BYTES];
-                fingerprint(w, stride, rows, nb, head, tail);
-                if (memcmp(head, s->head, sizeof head) || memcmp(tail, s->tail, sizeof tail)) {
+                fingerprint(w, stride, up ? rows/2 : rows, nb, head, tail);
+                int stale = memcmp(head, s->head, sizeof head) || memcmp(tail, s->tail, sizeof tail);
+                if (up) {
+                    fingerprint(up, stride, rows/2, nb, head, tail);
+                    stale |= memcmp(head, s->up_head, sizeof head) || memcmp(tail, s->up_tail, sizeof tail);
+                }
+                if (stale) {
                     /* Same address, different contents: repack in place. */
                     g_st.stale_repacks++;
                     if (repack_into(s) != 0)
@@ -332,7 +352,7 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
     /* One engine, one request at a time: hold the lock across run(). */
     pthread_mutex_lock(&g_lock);
 
-    slot_t *s = lookup(w, w_row_stride, rows, nb);
+    slot_t *s = lookup(w, NULL, w_row_stride, rows, nb);
     int rc = -1;
     if (s && s->state == SLOT_READY) {
         uint64_t t0 = now_ns();
@@ -369,6 +389,70 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
 }
 
 #if SOC_GEMM_WEIGHT_BITS == 4
+int soc_swiglu_enabled(void)
+{
+    return soc_gemv_enabled() && g_fused;
+}
+
+int soc_try_swiglu(const void *gate, const void *up, size_t stride, int64_t rows,
+                   int64_t k, int64_t columns, const void *x, float *y)
+{
+    if (!soc_swiglu_enabled() || !gate || !up || !x || !y || rows < 1 || rows > 151936/2 ||
+        k < 1 || k % SOC_QK || k/SOC_QK > 152 || columns < 1 || columns > SOC_GEMM_MAX_COLUMNS ||
+        stride < (size_t)(k/SOC_QK)*SOC_WEIGHT_BLOCK_BYTES) return 0;
+
+    uint32_t nb = (uint32_t)(k/SOC_QK);
+    pthread_mutex_lock(&g_lock);
+    slot_t *s = lookup(gate, up, stride, (uint32_t)rows*2, nb);
+    // A graph allocator may reuse a dead input buffer for GLU output.
+    // Keep it intact on a failed verification so the original ops can run.
+    size_t bytes = (size_t)columns * rows * sizeof(float);
+    float *result = g_verify ? malloc(bytes) : y;
+    uint64_t start = now_ns();
+    int ok = result && s && s->state == SLOT_READY &&
+             g_be->run(&s->mat, s->q_dev, s->s_dev, x, result,
+                       (uint32_t)columns | SOC_SWIGLU_FLAG) == 0;
+    uint64_t elapsed = now_ns() - start;
+
+    if (ok && g_verify) {
+        for (int64_t c = 0; c < columns && ok; ++c) {
+            const unsigned char *xc = (const unsigned char *)x + c*nb*SOC_Q8_0_BLOCK_BYTES;
+            for (int64_t r = 0; r < rows; ++r) {
+                float a = soc_q8_0_row_dot_native((const unsigned char *)gate + r*stride, xc, nb);
+                float b = soc_q8_0_row_dot_native((const unsigned char *)up + r*stride, xc, nb);
+                float ref = (a / (1.f + expf(-a))) * b;
+                float got = result[c*rows+r];
+                if (!isfinite(got) || !isfinite(ref) ||
+                    fabsf(got-ref) > SOC_SWIGLU_ATOL + SOC_SWIGLU_RTOL*fabsf(ref)) {
+                    fprintf(stderr, "SwiGLU verification failed: got %g expected %g\n", (double)got, (double)ref);
+                    ok = 0;
+                    break;
+                }
+            }
+        }
+        if (ok) {
+            memcpy(y, result, bytes);
+            g_st.fused_verified++;
+        }
+    }
+    if (g_verify) free(result);
+    if (ok) {
+        g_st.calls++;
+        if (columns == 1) { g_st.gemv_calls++; g_st.fused_decode++; }
+        else { g_st.gemm_calls++; g_st.fused_prefill++; }
+        if (columns > g_st.max_columns) g_st.max_columns = (uint32_t)columns;
+        g_st.rows += rows;
+        g_st.weight_bytes += 2*rows*nb*SOC_WEIGHT_BLOCK_BYTES;
+        g_st.backend_ns += elapsed;
+    } else {
+        g_st.fallback_calls++;
+        fprintf(stderr, "soc_gemv: fused SwiGLU failed; check overlay and paired cache\n");
+        if (g_strict) abort();
+    }
+    pthread_mutex_unlock(&g_lock);
+    return ok;
+}
+
 void soc_gemv_q4_0(const void *w, size_t stride, int64_t rows, int64_t k,
                    const void *x, float *y, soc_vec_dot_fn ref)
 {
@@ -414,6 +498,9 @@ void soc_gemv_print_stats(void)
             s.weight_bytes / 1e6, bt, bt > 0 ? s.weight_bytes / bt / 1e9 : 0.0,
             (unsigned long long)s.tensors, s.repack_bytes / 1e6, s.repack_ns * 1e-9,
             (unsigned long long)s.stale_repacks);
+    fprintf(stderr, "  fused SwiGLU      decode %llu, prefill %llu, verified %llu\n",
+            (unsigned long long)s.fused_decode, (unsigned long long)s.fused_prefill,
+            (unsigned long long)s.fused_verified);
     if (s.verified)
         fprintf(stderr,
                 "  verify            %llu GEMVs, %llu rows, bit-exact rows %.2f%%, "

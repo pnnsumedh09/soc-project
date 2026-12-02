@@ -1,4 +1,6 @@
 #include "gemm.h"
+#include "soc_swiglu.h"
+#include <math.h>
 #include "dot_q8_0_core.h"
 
 #ifdef SOC_GEMM_HW_HOST
@@ -458,6 +460,51 @@ shared_activation_tiles:
     }
 }
 
+#if SOC_GEMM_WEIGHT_BITS == 4
+// N=1 emits adjacent gate/up lanes. N>1 emits a tile of gate columns,
+// then the same columns for up. Invalid tail slots also advance the delay.
+static void apply_swiglu(hls::stream<shared_output_packet> &input,
+                         hls::stream<shared_output_packet> &output,
+                         uint32_t packets, bool fused, bool decode) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS INLINE off
+#endif
+    float history[SOC_GEMM_HW_N_TILE] = {};
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS ARRAY_PARTITION variable=history complete
+#endif
+swiglu_packets:
+    for (uint32_t i = 0; i < packets; ++i) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS PIPELINE II=1
+#endif
+        shared_output_packet p = input.read();
+        float gate = decode ? history[0] : history[SOC_GEMM_HW_N_TILE - 1];
+        for (int j = SOC_GEMM_HW_N_TILE - 1; j > 0; --j) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS UNROLL
+#endif
+            history[j] = history[j - 1];
+        }
+        history[0] = p.value;
+        if (fused) {
+            p.valid = p.valid && (p.index & 1u);
+            p.index >>= 1;
+            if (p.valid) {
+                // Float exp overflows below -89. Avoid passing huge arguments
+                // to the exponential unit on either saturated tail.
+                float arg = gate < -89.0f || gate > 20.0f ? 0.0f : -gate;
+                float silu = gate / (1.0f + expf(arg));
+                if (gate < -89.0f) silu = -0.0f;
+                if (gate > 20.0f) silu = gate;
+                p.value = silu * p.value;
+            }
+        }
+        output.write(p);
+    }
+}
+#endif
+
 static void write_shared_outputs(
                  hls::stream<shared_output_packet> &output_fifo,
                  float *y,
@@ -484,7 +531,7 @@ static void run_shared_dataflow(
                  float *y,
                  uint32_t m,
                  uint32_t nb,
-                 uint32_t n,
+                 uint32_t n, bool fused,
                  uint32_t &status) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS INLINE off
@@ -533,7 +580,16 @@ static void run_shared_dataflow(
 #endif
                           scale_fifo, x_native, output_fifo,
                           m, nb, n, status);
+#if SOC_GEMM_WEIGHT_BITS == 4
+    hls::stream<shared_output_packet> final_fifo;
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS STREAM variable=final_fifo depth=16
+#endif
+    apply_swiglu(output_fifo, final_fifo, output_packets, fused, row_interleaved);
+    write_shared_outputs(final_fifo, y, output_packets);
+#else
     write_shared_outputs(output_fifo, y, output_packets);
+#endif
 }
 
 void soc_gemm_hw(const soc_gemm_word *w_quants,
@@ -556,6 +612,12 @@ void soc_gemm_hw(const soc_gemm_word *w_quants,
 #pragma HLS INTERFACE s_axilite port=status bundle=control offset=0x68
 #endif
 
+    const bool fused = (n & SOC_SWIGLU_FLAG) != 0;
+    n &= ~SOC_SWIGLU_FLAG;
+    if (fused && (SOC_GEMM_WEIGHT_BITS != 4 || (m & 1u) || !m || !n)) {
+        status = SOC_GEMM_HW_BAD_SHAPE;
+        return;
+    }
     status = SOC_GEMM_HW_OK;
     if (m > SOC_GEMM_HW_MAX_M || nb > SOC_GEMM_HW_MAX_NB ||
         n > SOC_GEMM_HW_MAX_N || ((m != 0 && n != 0) && nb == 0)) {
@@ -569,5 +631,5 @@ void soc_gemm_hw(const soc_gemm_word *w_quants,
     // One DATAFLOW network and one flattened dot-product pipeline serve both
     // schedules. For N=1 the contexts are rows; for N>1 they are columns.
     run_shared_dataflow(w_quants, w_scales, x_native, y,
-                        m, nb, n, status);
+                        m, nb, n, fused, status);
 }

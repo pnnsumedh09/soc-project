@@ -17,7 +17,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--implement", action="store_true",
                         help="co-simulate, export and route passing 300/250 MHz candidates")
-    parser.add_argument("--mhz", nargs="+", type=int, default=[150, 250, 260, 270, 280, 290, 300])
+    parser.add_argument("--mhz", nargs="+", type=int, default=[250])
+    parser.add_argument("--lanes", nargs="+", type=int, choices=(8, 16), default=[16])
     args = parser.parse_args()
     if any(f < 100 or f > 350 for f in args.mhz):
         parser.error("MHz must be within 100..350")
@@ -59,19 +60,19 @@ def main():
     candidates = []
     with (work / "sweep.csv").open("w") as table:
         writer = csv.writer(table)
-        writer.writerow(["MHz", "lanes", "achieved_II", "top_ns", "compute_ns", "HLS"])
+        writer.writerow(["MHz", "lanes", "achieved_II", "top_ns", "compute_ns", "swiglu_II", "swiglu_ns", "HLS"])
         for mhz in sorted(set(args.mhz), reverse=True):
-            for lanes in (8, 16):
-                tag = "q4_f%d_b64_o8%s" % (mhz, "_l16" if lanes == 16 else "")
+            for lanes in sorted(set(args.lanes)):
+                tag = "q4_f%d_b64_o8%s_sg" % (mhz, "_l16" if lanes == 16 else "")
                 sol = hw / "hls_work/gemm" / tag / "solution"
                 done = run(mhz, lanes, "synth")
                 try:
-                    ii, top, loop, ok = measure(sol / "syn/report", mhz)
+                    ii, top, loop, sg_ii, sg_ns, ok = measure(sol / "syn/report", mhz)
                     result = "PASS" if ok and done else "REJECT" if not ok else "ERROR"
                 except (OSError, TypeError, ValueError, ET.ParseError) as exc:
                     print(exc, flush=True)
-                    ii, top, loop, result = "", "", "", "ERROR"
-                row = [mhz, lanes, ii, top, loop, result]
+                    ii, top, loop, sg_ii, sg_ns, result = "", "", "", "", "", "ERROR"
+                row = [mhz, lanes, ii, top, loop, sg_ii, sg_ns, result]
                 writer.writerow(row)
                 table.flush()
                 print(*row, flush=True)
@@ -97,7 +98,7 @@ def main():
         stem = hw / "out" / ("gemm_" + tag)
         files = [stem.with_suffix(ext) for ext in (".bit", ".hwh", ".xsa")]
         if all(p.is_file() and p.stat().st_size for p in files):
-            print("CLOSED", mhz, "MHz, II=1,", lanes, "lanes:", stem, flush=True)
+            print("CLOSED", mhz, "MHz, GEMM II=1, SwiGLU II=1,", lanes, "lanes:", stem, flush=True)
             print("Timing report:", hw / "vivado" / ("gemm_" + tag) / "timing_summary.rpt")
             return 0
     print("No verified II=1 closure. Inspect sweep.csv and the per-stage logs in", work)

@@ -3153,6 +3153,40 @@ static int ggml_cpu_try_fuse_ops(
 
     struct ggml_tensor * node = cgraph->nodes[node_n];
 
+#if defined(GGML_SOC_GEMV) && SOC_GEMM_WEIGHT_BITS == 4
+    // Fusion is opt-in for the single-core Ultra96. Preserve graphs with
+    // external consumers, adapters, extra operations or unsupported layouts.
+    if (params->nth == 1 && node->op == GGML_OP_MUL_MAT && soc_swiglu_enabled()) {
+        const enum ggml_op ops[] = {GGML_OP_MUL_MAT, GGML_OP_MUL_MAT, GGML_OP_GLU};
+        const int out_idx = node_n + 2;
+        if (ggml_can_fuse_subgraph(cgraph, node_n, 3, ops, &out_idx, 1)) {
+            struct ggml_tensor * other = cgraph->nodes[node_n+1];
+            struct ggml_tensor * glu = cgraph->nodes[out_idx];
+            struct ggml_tensor * gate = glu->src[0], * up = glu->src[1];
+            if (ggml_get_glu_op(glu) != GGML_GLU_OP_SWIGLU || ggml_get_op_params_i32(glu, 1) ||
+                !((gate == node && up == other) || (gate == other && up == node))) return 0;
+
+            const struct ggml_tensor * x = gate->src[1];
+            const struct ggml_tensor * a = gate->src[0], * b = up->src[0];
+            if (up->src[1] != x || !ggml_are_same_shape(a, b) ||
+                !ggml_is_contiguous(a) || !ggml_is_contiguous(b) || !ggml_is_contiguous(x) ||
+                !ggml_is_contiguous(glu) || glu->type != GGML_TYPE_F32 ||
+                !ggml_soc_gemv_eligible(params, a, x, gate) ||
+                !ggml_soc_gemv_eligible(params, b, x, up)) return 0;
+
+            const size_t stride = ggml_row_size(GGML_TYPE_Q8_0, x->ne[0]);
+            if (!params->wdata || params->wsize < stride*x->ne[1]) return 0;
+            for (int64_t col = 0; col < x->ne[1]; ++col) {
+                type_traits_cpu[GGML_TYPE_Q8_0].from_float(
+                    (const float *)x->data + col*x->ne[0],
+                    (char *)params->wdata + col*stride, x->ne[0]);
+            }
+            if (soc_try_swiglu(a->data, b->data, a->nb[1], a->ne[1], a->ne[0],
+                               x->ne[1], params->wdata, glu->data)) return 2;
+        }
+    }
+#endif
+
     if (node->op == GGML_OP_RMS_NORM) {
         // RMS_NORM + MUL fusion
         const enum ggml_op fuse_ops[] = { GGML_OP_RMS_NORM, GGML_OP_MUL };
