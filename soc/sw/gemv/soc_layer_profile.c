@@ -81,9 +81,12 @@ soc_layer_profile * soc_layer_profile_begin(struct ggml_cgraph * graph) {
 void soc_layer_profile_record(soc_layer_profile * p, int node_index,
                               int fused_nodes, uint64_t elapsed_ns) {
     if (!p) return;
-    p->samples[node_index].ns = elapsed_ns ? elapsed_ns : 1;
-    p->samples[node_index].fpga = node_used_fpga;
-    p->samples[node_index].fused_nodes = fused_nodes;
+    // Fused work completes at the last consumed node. Its callback marker may
+    // be on that node (for example, the scale multiply after RMS normalization).
+    int end_index = node_index + fused_nodes;
+    p->samples[end_index].ns = elapsed_ns ? elapsed_ns : 1;
+    p->samples[end_index].fpga = node_used_fpga;
+    p->samples[end_index].fused_nodes = fused_nodes;
 }
 
 // GGML's graph callback names layer outputs as "name-layer_number".
