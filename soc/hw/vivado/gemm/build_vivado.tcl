@@ -17,7 +17,7 @@ if {![string is wideinteger -strict $base] || $base < 0xA0000000 || $base > 0xAF
 }
 set part [setting SOC_GEMM_HW_PART xczu3eg-sbva484-1-i]
 set board_repo [setting SOC_GEMM_BOARD_REPO ""]
-if {$mhz ni {100 150 200 270} || $burst ni {1 4 16 64 256} || $bits ni {4 8} ||
+if {$mhz ni {100 150 200 250 270} || $burst ni {1 4 16 64 256} || $bits ni {4 8} ||
     ![string is integer -strict $outstanding] || $outstanding < 1 || $outstanding > 32 ||
     ![string is integer -strict $jobs] || $jobs < 1} {
     error "Invalid weight bits, MHz, burst, outstanding request count, or job count"
