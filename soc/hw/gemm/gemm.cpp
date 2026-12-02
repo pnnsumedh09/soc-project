@@ -317,11 +317,11 @@ static void compute_shared_groups(
                                      SOC_GEMM_HW_N_TILE;
     bool bad_x_scale = false;
     bool bad_w_scale = false;
-    static_assert(SOC_GEMM_HW_N_TILE == 8,
-                  "Update the accumulator dependence distance if the tile changes");
     static_assert(SOC_GEMM_HW_MAX_NB <= 256,
                   "Loader block counters must represent every block index");
-    float accum[SOC_GEMM_HW_N_TILE];
+    // Rotate fixed registers as in the validated F150 design. Initialize the
+    // fill values so the first seven shifts never read uninitialized floats.
+    float accum[SOC_GEMM_HW_N_TILE] = {};
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS ARRAY_PARTITION variable=accum complete
 #endif
@@ -358,8 +358,6 @@ shared_activation_tiles:
         for (uint32_t slot = 0; slot < total_slots; ++slot) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS PIPELINE II=1
-#pragma HLS DEPENDENCE variable=accum type=inter direction=RAW distance=8 true
-#pragma HLS DEPENDENCE variable=accum type=inter direction=WAW distance=8 true
 #endif
             uint32_t row_base = group * SOC_GEMM_HW_N_TILE;
             uint32_t active_lanes = row_interleaved
@@ -407,7 +405,8 @@ shared_activation_tiles:
             // This is the only dot-product call site in the runtime-selected
             // N=1/N>1 schedules. The lane interpretation changes, not the
             // physical multiplier/reduction and FP accumulation pipeline.
-            float term = 0.0f;
+            float prev = b == 0 ? 0.0f : accum[0];
+            float next = prev;
             if (active && scale_ok) {
                 uint32_t x_lane = row_interleaved ? 0u : lane;
 #if SOC_GEMM_WEIGHT_BITS == 8
@@ -422,22 +421,9 @@ shared_activation_tiles:
 #endif
                 float w_scale = dot_half_to_float(selected_scale_bits);
                 float scale_product = w_scale * x_scales[x_lane][b];
-                term = block_sum_to_float(sumi) * scale_product;
+                float term = block_sum_to_float(sumi) * scale_product;
+                next = prev + term;
             }
-
-            // Lane cycles through all eight slots, including inactive tail
-            // lanes. Each bank is revisited exactly eight iterations later.
-            // Keep the true dependence; do not mark accumulation independent.
-            float prev = b == 0 ? 0.0f : accum[lane];
-            float added;
-#ifndef SOC_GEMM_HW_HOST
-            // Six add stages leave two cycles of the eight-slot feedback
-            // budget for selection/storage. Timing must be checked in HLS/RTL.
-#pragma HLS BIND_OP variable=added op=fadd impl=fulldsp latency=6
-#endif
-            added = prev + term;
-            float next = active && scale_ok ? added : prev;
-            accum[lane] = next;
 
             if (b + 1 == nb) {
                 shared_output_packet output;
@@ -448,6 +434,14 @@ shared_activation_tiles:
                 output.valid = active && !bad_x_scale && !bad_w_scale;
                 output_fifo.write(output);
             }
+
+            for (uint32_t i = 0; i < SOC_GEMM_HW_N_TILE - 1; ++i) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS UNROLL
+#endif
+                accum[i] = accum[i + 1];
+            }
+            accum[SOC_GEMM_HW_N_TILE - 1] = next;
 
             if (lane + 1 == SOC_GEMM_HW_N_TILE) {
                 lane = 0;

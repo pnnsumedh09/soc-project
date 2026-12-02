@@ -17,7 +17,7 @@ if {![string is wideinteger -strict $base] || $base < 0xA0000000 || $base > 0xAF
 }
 set part [setting SOC_GEMM_HW_PART xczu3eg-sbva484-1-i]
 set board_repo [setting SOC_GEMM_BOARD_REPO ""]
-if {$mhz ni {100 150 200 300} || $burst ni {1 4 16 64 256} || $bits ni {4 8} ||
+if {$mhz ni {100 150 187.5 200 214.285714 250 300} || $burst ni {1 4 16 64 256} || $bits ni {4 8} ||
     ![string is integer -strict $outstanding] || $outstanding < 1 || $outstanding > 32 ||
     ![string is integer -strict $jobs] || $jobs < 1} {
     error "Invalid weight bits, MHz, burst, outstanding request count, or job count"
@@ -93,6 +93,12 @@ if {($board_part eq "") == ($ps_config eq "")} {
     error "Set exactly one of SOC_GEMM_BOARD_PART or SOC_GEMM_PS_CONFIG (see README.md)"
 }
 if {$ps_config ne "" && ![file isfile $ps_config]} { error "Missing PS configuration: $ps_config" }
+# Exact divider settings for the extracted Ultra96-V2 preset's 1500 MHz IOPLL.
+# A requested frequency alone does not override its advanced-clock divider.
+set pl0_divisors [dict create 100 15 150 10 187.5 8 214.285714 7 250 6 300 5]
+if {$ps_config ne "" && ![dict exists $pl0_divisors $mhz]} {
+    error "The extracted PS preset cannot produce $mhz MHz from its 1500 MHz IOPLL using integer dividers; use 187.5, 214.285714 or 250 MHz, or supply a suitable board preset"
+}
 set work [file normalize "$here/../gemm_$tag"]
 create_project -force gemm $work -part $project_part
 if {$board_part ne ""} { set_property board_part $board_part [current_project] }
@@ -129,13 +135,9 @@ set_property -dict [list \
     CONFIG.PSU__FPGA_PL0_ENABLE {1} \
     CONFIG.PSU__CRL_APB__PL0_REF_CTRL__FREQMHZ $mhz] $ps
 
-# The extracted Ultra96-V2 PS preset uses the 1500 MHz IOPLL with a
-# fixed PL0 divider of 15 (100 MHz). In advanced clock mode the requested
-# frequency alone does not update that divider. Select 1500 / 10 for
-# 150 MHz or 1500 / 5 for 300 MHz. Keep the implemented-period check below.
-if {$ps_config ne "" && $mhz in {150 300}} {
+if {$ps_config ne ""} {
     set_property -dict [list \
-        CONFIG.PSU__CRL_APB__PL0_REF_CTRL__DIVISOR0 [expr {1500 / $mhz}] \
+        CONFIG.PSU__CRL_APB__PL0_REF_CTRL__DIVISOR0 [dict get $pl0_divisors $mhz] \
         CONFIG.PSU__CRL_APB__PL0_REF_CTRL__DIVISOR1 {1}] $ps
 }
 

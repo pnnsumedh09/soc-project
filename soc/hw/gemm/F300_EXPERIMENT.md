@@ -1,7 +1,9 @@
-# Q4 300 MHz scheduling experiment
+# Q4 clock search with compute II=1
 
-This is an HLS source candidate on `gemm-q4-f150-fpga-debug`, not a validated
-300 MHz overlay. The original `gemm-q4-flatten-f150` branch is unchanged.
+The objective is the highest routed clock that retains compute II=1 and passes
+RTL co-simulation. 300 MHz is not a requirement. This is an HLS source candidate
+on `gemm-q4-f150-fpga-debug`, not a validated higher-frequency overlay.
+The original `gemm-q4-flatten-f150` branch is unchanged.
 The existing packaged bitstreams do not incorporate these source changes.
 
 ## Measured baseline
@@ -19,7 +21,9 @@ line 396. Timing warnings identify the loaders' increment/select/compare
 feedback chain and the compute loop's 32-bit `sitofp` operation (3.32 ns).
 The accumulator warning alone does not establish the internal FP-adder latency.
 
-## Candidate changes
+## Rejected indexed-accumulator candidate
+
+Commit `b665a786b` tried the following accumulator changes:
 
 1. Store accumulators in fixed lane banks instead of shifting all eight values
    every iteration. The lane counter visits 0..7 even for inactive tail lanes,
@@ -30,10 +34,26 @@ The accumulator warning alone does not establish the internal FP-adder latency.
 2. Request a six-cycle full-DSP FP addition, leaving two cycles in the nominal
    eight-slot feedback budget for selection/storage. This is an experimental
    scheduling request, not proof that the adder or loop meets 300 MHz.
-3. Use 8-bit loader block/lane counters and compare the current block index to
+Mario's 300 MHz export passed RTL co-simulation but regressed to compute II=6,
+depth=31 and estimated Fmax=157.93 MHz. The scheduler reported a distance-1
+dependency on generated `mux_case_038_out` state despite the array directives.
+The critical path was mux (0.837 ns), select (0.525 ns), and FP add (4.97 ns):
+6.332 ns in total. That build is rejected for performance.
+
+The converter achieved II=1, depth=4, and the loader counter timing warnings
+were absent from the supplied filtered critical-path output. This does not
+establish a frequency limit for either stage.
+
+## Current candidate
+
+1. Restore the rotating eight-register accumulator and automatic FP-add binding
+   from the working F150 design. Remove the failed indexed-bank dependence
+   directives and forced six-cycle adder. Initialize the shift registers so
+   initial fill shifts do not read uninitialized floats.
+2. Retain 8-bit loader block/lane counters and compare the current block index to
    `nb - 1` before incrementing. Legal block indices are 0..151. This removes
    the reported serial increment-then-compare path without changing FIFO order.
-4. Replace the integer-to-FP32 cast with a separately pipelined exact conversion.
+3. Retain the separately pipelined exact integer-to-FP32 conversion.
    A 32-element Q8 dot has magnitude at most 524,288; Q4 is smaller. Every sum
    fits FP32's integer precision. The converter constructs sign, exponent and
    mantissa by normalization, requiring no rounding. Its contract is limited
@@ -43,9 +63,34 @@ There remains one shared dot-product call site, eight accumulator contexts,
 the same activation buffers and FIFO depths, and the same AXI/register ABI.
 FP32 block accumulation order and disabled contraction are preserved.
 
-AMD documents the directives used here in the Vitis HLS 2022.2 references:
+AMD documents the directives used by the rejected candidate in the Vitis HLS
+2022.2 references:
 [DEPENDENCE](https://docs.amd.com/r/2022.2-English/ug1399-vitis-hls/pragma-HLS-dependence)
 and [BIND_OP](https://docs.amd.com/r/2022.2-English/ug1399-vitis-hls/pragma-HLS-bind_op).
+
+## Clock selection
+
+Use HLS `stage=synth` to screen 150, 187.5, 214.285714, 250 and 300 MHz. This
+runs C simulation and synthesis, without RTL co-simulation or IP export on
+every frequency. Each frequency has its own `q4_f<MHz>_b64_o8` work directory.
+
+These frequencies correspond to integer divisors 10, 8, 7, 6 and 5 of the
+extracted PS preset's nominal 1500 MHz IOPLL. The build scripts now explicitly
+set both PL0 dividers and retain implemented-clock and routed-timing checks.
+200 MHz remains available for HLS or a suitable board preset, but the extracted
+1500 MHz preset rejects it early: it would require a noninteger divisor of 7.5.
+
+Rank candidates with compute II=1 by their requested frequency and timing
+warnings. Run `stage=export` for the best plausible candidate to obtain RTL
+co-simulation results and an exported IP, then run Vivado implementation.
+If routing fails setup or hold timing, try the next lower candidate. Record
+the implemented clock and board correctness/throughput before selecting a
+deployment. HLS estimated Fmax is not a routed timing result.
+
+The HLS clock uncertainty is unchanged. Vitis HLS 2022.2 documents a default
+27% scheduling margin, which makes its effective scheduling period smaller
+than the requested period:
+[clock specification](https://docs.amd.com/r/2022.2-English/ug1399-vitis-hls/Specifying-the-Clock-Frequency).
 
 ## Validation
 
@@ -69,7 +114,7 @@ clang++ -std=c++11 -O2 -ffp-contract=off -fno-fast-math \
 /tmp/gemm-q4-host
 ```
 
-Native tests do not validate HLS dependency scheduling, bounded-FIFO stalls,
+Native tests do not validate HLS scheduling, bounded-FIFO stalls,
 operator latency, or physical timing. Run the updated testbench through RTL
 co-simulation. Inspect compute/converter II, estimated Fmax and any scheduling
 warnings before Vivado implementation. A completed export is not proof of
