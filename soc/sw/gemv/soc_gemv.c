@@ -83,8 +83,8 @@ static void init_once(void)
 {
     g_enabled     = env_flag("SOC_GEMV", 1);
     g_verify      = env_flag("SOC_GEMV_VERIFY", 0);
-    g_print_stats = env_flag("SOC_GEMV_STATS", 0);
-    g_strict      = env_flag("SOC_GEMV_STRICT", 0);
+    g_print_stats = env_flag("SOC_GEMV_STATS", 1);
+    g_strict      = env_flag("SOC_GEMV_STRICT", 1);
     soc_trace_log("CONFIG", "enabled=%d verify=%d stats=%d strict=%d weight_bits=%d",
                   g_enabled, g_verify, g_print_stats, g_strict, SOC_GEMM_WEIGHT_BITS);
 

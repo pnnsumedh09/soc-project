@@ -2,7 +2,7 @@
 
 ## Hardware baseline for the diagnostic run
 
-`gemm-q4-f150-fpga-debug` uses the validated flattened F150 kernel and testbench
+`gemm-q4-f150-fpga-debug` and `gemm-q4-f150-lfm-submit` use the validated flattened F150 kernel and testbench
 from `1ab20844a`. Its HLS/Vivado scripts now default to Q4 and 150 MHz; explicit
 environment settings still override those defaults. The higher-frequency
 experiments are preserved on `gemm-q4-clock-experiments` at `6ee7b6dac`.
@@ -15,9 +15,9 @@ diagnostics; use the new `build-ultra96-q4-debug/bin/` outputs for this test.
 
 ## Trace events
 
-This diagnostic source revision enables verbose stderr tracing by default.
-`SOC_GEMV_TRACE=0` disables progress messages; errors and the bandwidth summary still print. Logging and
-flushing affect timing, so disable tracing for performance measurements.
+The submission branch disables verbose stderr tracing by default. Use
+`SOC_GEMV_TRACE=1` to enable progress messages; errors and the bandwidth summary
+still print with tracing disabled. Logging and flushing affect timing.
 Rebuild llama-cli/llama-server to use it. The hardware and register map are unchanged.
 
 Each line starts with `[soc-fpga] pid=... call=... time=... event=...`.
@@ -70,7 +70,8 @@ event=CPU_PATH reason=weight_type_mismatch weight=output.weight actual_type=q8_0
 ```
 
 All existing dispatch, fallback and strict-mode decisions are retained. In this
-branch strict mode defaults to zero. Initialization errors disable offload when
+branch strict mode defaults to one, and aggregate offload stats default to on.
+Initialization errors disable offload when
 strict mode is zero and abort when it is one. Cache failures still take the
 existing CPU path. Unknown DMA completion retains buffers and quarantines the
 process; `DMA_QUARANTINE` describes that state.

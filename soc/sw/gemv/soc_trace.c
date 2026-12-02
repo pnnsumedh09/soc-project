@@ -31,7 +31,7 @@ static void print_bandwidth_summary(void);
 
 static void trace_init(void) {
     const char *value = getenv("SOC_GEMV_TRACE");
-    trace_on = !value || strcmp(value, "0") != 0;
+    trace_on = value && *value && strcmp(value, "0") != 0;
     value = getenv("SOC_GEMV_BANDWIDTH");
     bandwidth_on = !value || strcmp(value, "0") != 0;
     if (bandwidth_on) atexit(print_bandwidth_summary);
@@ -83,7 +83,7 @@ static void print_build(void) {
 #else
     const int fpga = 0;
 #endif
-    soc_trace_log("BUILD_HOOK", "ggml_soc_hook=1 weight_bits=%d fpga_compiled=%d trace_default=1 trace=%d",
+    soc_trace_log("BUILD_HOOK", "ggml_soc_hook=1 weight_bits=%d fpga_compiled=%d trace_default=0 trace=%d",
                   SOC_GEMM_WEIGHT_BITS, fpga, soc_trace_enabled());
 }
 
