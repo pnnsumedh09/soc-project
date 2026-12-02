@@ -6,6 +6,7 @@
 
 #include "soc_gemv.h"
 #include "soc_gemv_backend.h"
+#include "soc_layer_profile.h"
 #include "soc_repack.h"
 #include "soc_trace.h"
 
@@ -391,6 +392,7 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
         int backend_errno = errno;
         uint64_t dt = now_ns() - t0;
         if (rc == 0) {
+            if (strcmp(g_be->name, "fpga") == 0) soc_layer_profile_mark_fpga();
             soc_trace_log("BACKEND_SUCCESS", "executed_on=%s outputs=%llu elapsed_ns=%llu",
                           strcmp(g_be->name, "fpga") == 0 ? "FPGA" : "CPU_EMULATION",
                           (unsigned long long)rows * columns, (unsigned long long)dt);

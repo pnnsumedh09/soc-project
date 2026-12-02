@@ -25,6 +25,7 @@
 
 #include "soc_gemv.h"   // ECE382M SoC project: GEMV offload (soc/sw/gemv)
 #include "soc_trace.h"
+#include "soc_layer_profile.h"
 #endif
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
@@ -504,6 +505,9 @@ struct ggml_threadpool {
 
     struct ggml_cgraph * cgraph;
     struct ggml_cplan  * cplan;
+#ifdef GGML_SOC_GEMV
+    struct soc_layer_profile * soc_profile;
+#endif
 
     // synchronization primitives
     atomic_int n_graph;       // updated when there is work to be done (i.e each graph) holds graph and active thread counts.
@@ -3250,6 +3254,15 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             continue;
         }
 
+#ifdef GGML_SOC_GEMV
+        const int soc_profile_node = node_n;
+        uint64_t soc_profile_start = 0;
+        if (state->ith == 0 && tp->soc_profile) {
+            soc_layer_profile_node_begin();
+            soc_profile_start = soc_layer_profile_now_ns();
+        }
+#endif
+
         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
         // Try fused ops, fall back to normal compute
 #ifdef GGML_SOC_GEMV
@@ -3287,9 +3300,20 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             tp->ec    = GGML_STATUS_ABORTED;
         }
 
-        if (node_n + 1 < cgraph->n_nodes) {
+        if (node_n + 1 < cgraph->n_nodes
+#ifdef GGML_SOC_GEMV
+                || tp->soc_profile
+#endif
+           ) {
             ggml_barrier(state->threadpool);
         }
+#ifdef GGML_SOC_GEMV
+        if (state->ith == 0 && tp->soc_profile) {
+            soc_layer_profile_record(tp->soc_profile, soc_profile_node,
+                                     node_n - soc_profile_node,
+                                     soc_layer_profile_now_ns() - soc_profile_start);
+        }
+#endif
     }
 
 #ifdef GGML_USE_OPENMP
@@ -3455,6 +3479,9 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
     {
         threadpool->cgraph           = cgraph;
         threadpool->cplan            = cplan;
+#ifdef GGML_SOC_GEMV
+        threadpool->soc_profile      = NULL;
+#endif
         threadpool->n_graph          = 0;
         threadpool->n_barrier        = 0;
         threadpool->n_barrier_passed = 0;
@@ -3550,6 +3577,10 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
         threadpool->ec               = GGML_STATUS_SUCCESS;
     }
 
+#ifdef GGML_SOC_GEMV
+    threadpool->soc_profile = soc_layer_profile_begin(cgraph);
+#endif
+
 #ifdef GGML_USE_OPENMP
     if (n_threads > 1) {
         #pragma omp parallel num_threads(n_threads)
@@ -3591,6 +3622,11 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
     clear_numa_thread_affinity();
 
     enum ggml_status ret = threadpool->ec;
+
+#ifdef GGML_SOC_GEMV
+    soc_layer_profile_end(threadpool->soc_profile, ret == GGML_STATUS_SUCCESS);
+    threadpool->soc_profile = NULL;
+#endif
 
     if (disposable_threadpool) {
         ggml_threadpool_free(threadpool);
