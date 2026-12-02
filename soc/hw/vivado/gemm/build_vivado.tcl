@@ -3,7 +3,7 @@ proc setting {name fallback} {
     if {[info exists ::env($name)]} { return $::env($name) }
     return $fallback
 }
-set mhz [setting SOC_GEMM_HW_MHZ 100]
+set mhz [setting SOC_GEMM_HW_MHZ 270]
 set burst [setting SOC_GEMM_HW_BURST 64]
 set outstanding [setting SOC_GEMM_HW_OUTSTANDING 8]
 set bits [setting SOC_GEMM_WEIGHT_BITS 8]
@@ -17,7 +17,7 @@ if {![string is wideinteger -strict $base] || $base < 0xA0000000 || $base > 0xAF
 }
 set part [setting SOC_GEMM_HW_PART xczu3eg-sbva484-1-i]
 set board_repo [setting SOC_GEMM_BOARD_REPO ""]
-if {$mhz ni {100 150 200} || $burst ni {1 4 16 64 256} || $bits ni {4 8} ||
+if {$mhz ni {100 150 200 270} || $burst ni {1 4 16 64 256} || $bits ni {4 8} ||
     ![string is integer -strict $outstanding] || $outstanding < 1 || $outstanding > 32 ||
     ![string is integer -strict $jobs] || $jobs < 1} {
     error "Invalid weight bits, MHz, burst, outstanding request count, or job count"
