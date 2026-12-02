@@ -39,7 +39,9 @@ if (GGML_SOC_GEMV_FPGA)
         if (NOT SOC_GEMV_XRT_INCLUDE_DIR)
             message(FATAL_ERROR "Set SOC_GEMV_XRT_INCLUDE_DIR to the board XRT headers")
         endif()
-        list(APPEND SOC_GEMV_SOURCES "${SOC_SW_DIR}/hal2/soc_gemv_backend_fpga_xrt.c")
+        list(APPEND SOC_GEMV_SOURCES
+            "${SOC_SW_DIR}/hal2/soc_gemv_backend_fpga_xrt.c"
+            "${SOC_SW_DIR}/hal2/soc_gemv_uio.c")
         target_include_directories(${GGML_CPU_NAME} PRIVATE "${SOC_GEMV_XRT_INCLUDE_DIR}")
         target_link_libraries(${GGML_CPU_NAME} PRIVATE ${CMAKE_DL_LIBS})
     else()
