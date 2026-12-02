@@ -17,11 +17,11 @@ proc setting {name fallback} {
 }
 
 set stage [setting SOC_GEMM_HW_STAGE csim]
-set mhz [setting SOC_GEMM_HW_MHZ 100]
+set mhz [setting SOC_GEMM_HW_MHZ 150]
 set burst [setting SOC_GEMM_HW_BURST 64]
 set outstanding [setting SOC_GEMM_HW_OUTSTANDING 8]
 set part [setting SOC_GEMM_HW_PART xczu3eg-sbva484-1-i]
-set bits [setting SOC_GEMM_WEIGHT_BITS 8]
+set bits [setting SOC_GEMM_WEIGHT_BITS 4]
 
 if {$stage ni {csim synth cosim export} ||
     $mhz ni {100 150 200} ||

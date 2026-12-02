@@ -7,6 +7,7 @@
 #include "soc_gemv.h"
 #include "soc_gemv_backend.h"
 #include "soc_repack.h"
+#include "soc_trace.h"
 
 #include <errno.h>
 #include <math.h>
@@ -84,6 +85,8 @@ static void init_once(void)
     g_verify      = env_flag("SOC_GEMV_VERIFY", 0);
     g_print_stats = env_flag("SOC_GEMV_STATS", 1);
     g_strict      = env_flag("SOC_GEMV_STRICT", 1);
+    soc_trace_log("CONFIG", "enabled=%d verify=%d stats=%d strict=%d weight_bits=%d",
+                  g_enabled, g_verify, g_print_stats, g_strict, SOC_GEMM_WEIGHT_BITS);
 
     const char *name = getenv("SOC_GEMV_BACKEND");
     if (!name || !*name) {
@@ -101,26 +104,31 @@ static void init_once(void)
         g_be = &soc_gemv_backend_fpga;
 #endif
     } else {
+        soc_trace_fail("BACKEND_SELECT_ERROR", EINVAL, "requested=%s strict=%d", name, g_strict);
         fprintf(stderr, "soc_gemv: unknown backend '%s'\n", name);
         if (g_strict)
             abort();
         g_enabled = 0;
     }
 
+    soc_trace_log("BACKEND_SELECTED", "backend=%s enabled=%d", g_be ? g_be->name : "none", g_enabled);
     if (g_enabled) {
+        soc_trace_log("BACKEND_INIT_BEGIN", "backend=%s", g_be->name);
         errno = 0;
-        int init_rc = g_be->init();
-        if (init_rc != 0) {
-            int saved_errno = errno;
-            fprintf(stderr,
-                    "soc_gemv: backend '%s' init failed: rc=%d errno=%d (%s)\n",
-                    g_be->name, init_rc, saved_errno,
-                    saved_errno ? strerror(saved_errno) : "none");
-            if (g_strict)
-                abort();
+        int rc = g_be->init();
+        if (rc != 0) {
+            int saved = errno;
+            soc_trace_fail("BACKEND_INIT_ERROR", saved, "backend=%s backend_rc=%d action=%s",
+                           g_be->name, rc, g_strict ? "abort" : "disable_offload_use_CPU");
+            fprintf(stderr, "soc_gemv: backend '%s' init failed: rc=%d errno=%d (%s)\n",
+                    g_be->name, rc, saved, strerror(saved));
+            if (g_strict) abort();
             g_enabled = 0;
+        } else {
+            soc_trace_log("BACKEND_INIT_OK", "backend=%s jobs_not_started_yet=1", g_be->name);
         }
     }
+    if (!g_enabled) soc_trace_log("CPU_ONLY", "offload_enabled=0 backend=%s", g_be ? g_be->name : "none");
 
     fprintf(stderr, "soc_gemv: %s (backend=%s verify=%d stats=%d strict=%d)\n",
             g_enabled ? "enabled" : "disabled", g_be ? g_be->name : "none",
@@ -195,18 +203,26 @@ static void free_slot(slot_t *s)
 
 static int repack_into(slot_t *s)
 {
+    soc_trace_log("WEIGHT_REPACK_BEGIN", "weight=%p rows=%u blocks=%u", s->w, s->rows, s->nb);
     uint64_t t0 = now_ns();
     int rc = soc_q8r_from_q8_0(&s->mat, s->w, s->stride);
     g_st.repack_ns += now_ns() - t0;
     if (rc == 0) {
         size_t qb = soc_q8r_quants_bytes(s->rows, s->nb);
         size_t sb = soc_q8r_scales_bytes(s->rows, s->nb);
+        soc_trace_log("WEIGHT_SYNC_BEGIN", "quant_bytes=%zu scale_bytes=%zu", qb, sb);
         if (g_be->sync_to_device(s->q_handle, qb) != 0 ||
-            g_be->sync_to_device(s->s_handle, sb) != 0)
+            g_be->sync_to_device(s->s_handle, sb) != 0) {
+            soc_trace_fail("WEIGHT_SYNC_ERROR", errno, "weight=%p", s->w);
             rc = -1;
+        }
+    } else {
+        soc_trace_fail("WEIGHT_REPACK_ERROR", errno, "weight=%p repack_rc=%d", s->w, rc);
     }
     if (rc == 0) {
         fingerprint(s->w, s->stride, s->rows, s->nb, s->head, s->tail);
+        soc_trace_log("WEIGHT_READY", "weight=%p quants=0x%llx scales=0x%llx", s->w,
+                      (unsigned long long)s->q_dev, (unsigned long long)s->s_dev);
     }
     return rc;
 }
@@ -218,12 +234,16 @@ static void fill_slot(slot_t *s)
     size_t qb = soc_q8r_quants_bytes(s->rows, s->nb);
     size_t sb = soc_q8r_scales_bytes(s->rows, s->nb);
     void *qcpu = NULL, *scpu = NULL;
-
-    if (!qb || !sb ||
-        g_be->alloc(qb, &qcpu, &s->q_dev, &s->q_handle) != 0 ||
-        g_be->alloc(sb, &scpu, &s->s_dev, &s->s_handle) != 0 ||
-        soc_q8r_init(&s->mat, s->rows, s->nb, qcpu, qb, scpu, sb) != 0 ||
-        repack_into(s) != 0) {
+    const char *failed = NULL;
+    soc_trace_log("CACHE_MISS", "weight=%p rows=%u blocks=%u quant_bytes=%zu scale_bytes=%zu", s->w, s->rows, s->nb, qb, sb);
+    errno = 0;
+    if (!qb || !sb) failed = "invalid_buffer_sizes";
+    else if (g_be->alloc(qb, &qcpu, &s->q_dev, &s->q_handle) != 0) failed = "allocate_weight_quants";
+    else if (g_be->alloc(sb, &scpu, &s->s_dev, &s->s_handle) != 0) failed = "allocate_weight_scales";
+    else if (soc_q8r_init(&s->mat, s->rows, s->nb, qcpu, qb, scpu, sb) != 0) failed = "initialize_repacked_matrix";
+    else if (repack_into(s) != 0) failed = "repack_or_sync_weights";
+    if (failed) {
+        soc_trace_fail("CACHE_ERROR", errno, "stage=%s weight=%p action=mark_CPU_ONLY", failed, s->w);
         fprintf(stderr, "soc_gemv: could not cache %u x %u matrix at %p (%zu + %zu B); using CPU for it\n",
                 s->rows, s->nb * SOC_QK, s->w, qb, sb);
         if (s->q_handle) { g_be->free(s->q_handle); s->q_handle = NULL; }
@@ -251,12 +271,14 @@ static slot_t *lookup(const void *w, size_t stride, uint32_t rows, uint32_t nb)
             return s;
         }
         if (s->w == w && s->stride == stride && s->rows == rows && s->nb == nb) {
+            soc_trace_log("CACHE_HIT", "weight=%p state=%s", w, s->state == SLOT_READY ? "READY" : "CPU_ONLY");
             if (s->state == SLOT_READY) {
                 unsigned char head[SOC_WEIGHT_BLOCK_BYTES], tail[SOC_WEIGHT_BLOCK_BYTES];
                 fingerprint(w, stride, rows, nb, head, tail);
                 if (memcmp(head, s->head, sizeof head) || memcmp(tail, s->tail, sizeof tail)) {
                     /* Same address, different contents: repack in place. */
                     g_st.stale_repacks++;
+                    soc_trace_log("CACHE_STALE", "weight=%p action=repack", w);
                     if (repack_into(s) != 0)
                         s->state = SLOT_CPU_ONLY;
                 }
@@ -264,6 +286,7 @@ static slot_t *lookup(const void *w, size_t stride, uint32_t rows, uint32_t nb)
             return s;
         }
     }
+    soc_trace_fail("CACHE_FULL", ENOSPC, "slots=%d weight=%p action=CPU_fallback", CACHE_SLOTS, w);
     return NULL;
 }
 
@@ -277,11 +300,14 @@ static void verify(const void *w, size_t stride, uint32_t rows, uint32_t nb,
     size_t outputs = (size_t)rows * columns;
     if (g_ref_cap < outputs) {
         float *nb_buf = realloc(g_ref_buf, sizeof(float) * outputs);
-        if (!nb_buf)
+        if (!nb_buf) {
+            soc_trace_fail("VERIFY_ERROR", errno, "reason=reference_buffer_allocation outputs=%zu", outputs);
             return;
+        }
         g_ref_buf = nb_buf;
         g_ref_cap = outputs;
     }
+    soc_trace_log("CPU_VERIFY_BEGIN", "reference_recompute=1 hardware_result_retained=1");
     cpu_gemm(w, stride, rows, nb, columns, x, g_ref_buf, ref);
 
     double max_diff = 0.0, max_ref = 0.0;
@@ -295,6 +321,7 @@ static void verify(const void *w, size_t stride, uint32_t rows, uint32_t nb,
             exact++;
     }
     double norm = max_ref > 0 ? max_diff / max_ref : max_diff;
+    soc_trace_log("CPU_VERIFY_DONE", "outputs=%zu max_abs_diff=%.9g max_norm_diff=%.9g", outputs, max_diff, norm);
 
     g_st.verified++;
     g_st.verified_rows += outputs;
@@ -319,6 +346,10 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
 #endif
                    int64_t columns64, const void *x, float *y, soc_vec_dot_fn ref_vec_dot)
 {
+    int own_trace = soc_trace_enabled() && !soc_trace_id();
+    if (own_trace) soc_trace_begin();
+    soc_trace_log("SOC_ENTRY", "mode=%s M=%lld K=%lld N=%lld", columns64 == 1 ? "GEMV" : "GEMM",
+                  (long long)rows64, (long long)k64, (long long)columns64);
     pthread_once(&g_once, init_once);
 
     int shape_ok = w && x && y && rows64 > 0 && rows64 <= (int64_t)UINT32_MAX &&
@@ -330,24 +361,39 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
     uint32_t columns = shape_ok ? (uint32_t)columns64 : 0;
 
     if (!shape_ok || !g_enabled) {
-        if (shape_ok)
+        if (!shape_ok) soc_trace_fail("SOC_SHAPE_ERROR", EINVAL, "M=%lld K=%lld N=%lld stride=%zu output_not_computed=1",
+                                     (long long)rows64, (long long)k64, (long long)columns64, w_row_stride);
+        if (shape_ok) {
+            soc_trace_log("CPU_FALLBACK", "reason=backend_disabled M=%u K=%u N=%u", rows, nb * SOC_QK, columns);
             cpu_gemm(w, w_row_stride, rows, nb, columns, x, y, ref_vec_dot);
+            soc_trace_log("CPU_FALLBACK_DONE", "result_available=1");
+        }
         pthread_mutex_lock(&g_lock);
         g_st.fallback_calls++;
         pthread_mutex_unlock(&g_lock);
+        if (own_trace) soc_trace_end();
         return;
     }
 
     /* One engine, one request at a time: hold the lock across run(). */
+    soc_trace_log("ENGINE_LOCK_WAIT", "serialized_backend=1");
     pthread_mutex_lock(&g_lock);
+    soc_trace_log("ENGINE_LOCK_ACQUIRED", "serialized_backend=1");
 
     slot_t *s = lookup(w, w_row_stride, rows, nb);
     int rc = -1;
     if (s && s->state == SLOT_READY) {
+        soc_trace_log("BACKEND_SUBMIT", "backend=%s mode=%s M=%u K=%u N=%u", g_be->name,
+                      columns == 1 ? "GEMV" : "GEMM", rows, nb * SOC_QK, columns);
         uint64_t t0 = now_ns();
+        errno = 0;
         rc = g_be->run(&s->mat, s->q_dev, s->s_dev, x, y, columns);
+        int backend_errno = errno;
         uint64_t dt = now_ns() - t0;
         if (rc == 0) {
+            soc_trace_log("BACKEND_SUCCESS", "executed_on=%s outputs=%llu elapsed_ns=%llu",
+                          strcmp(g_be->name, "fpga") == 0 ? "FPGA" : "CPU_EMULATION",
+                          (unsigned long long)rows * columns, (unsigned long long)dt);
             g_st.calls++;
             if (columns == 1)
                 g_st.gemv_calls++;
@@ -357,9 +403,12 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
                 g_st.max_columns = columns;
             g_st.rows += rows;
             g_st.weight_bytes +=
-                (uint64_t)rows * nb * (SOC_WEIGHT_QUANT_BYTES + 2);
+                (uint64_t)rows * nb * (SOC_WEIGHT_QUANT_BYTES + 2) *
+                (((uint64_t)columns + SOC_GEMM_COLUMN_TILE - 1) / SOC_GEMM_COLUMN_TILE);
             g_st.backend_ns += dt;
         } else {
+            soc_trace_fail("BACKEND_RUN_ERROR", backend_errno, "backend=%s backend_rc=%d M=%u K=%u N=%u action=%s",
+                           g_be->name, rc, rows, nb * SOC_QK, columns, g_strict ? "abort" : "CPU_fallback");
             fprintf(stderr, "soc_gemv: backend run failed (%d) for %u x %u x %u\n",
                     rc, rows, nb * SOC_QK, columns);
             if (g_strict)
@@ -368,13 +417,17 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
     }
 
     if (rc != 0) {
+        soc_trace_log("CPU_FALLBACK", "reason=%s strict=%d", !s ? "cache_full" : s->state != SLOT_READY ? "cache_CPU_ONLY" : "backend_run_failed", g_strict);
         cpu_gemm(w, w_row_stride, rows, nb, columns, x, y, ref_vec_dot);
+        soc_trace_log("CPU_FALLBACK_DONE", "result_available=1");
         g_st.fallback_calls++;
     } else if (g_verify) {
         verify(w, w_row_stride, rows, nb, columns, x, y, ref_vec_dot);
     }
 
     pthread_mutex_unlock(&g_lock);
+    soc_trace_log("SOC_RETURN", "engine_lock_released=1");
+    if (own_trace) soc_trace_end();
 }
 
 #if SOC_GEMM_WEIGHT_BITS == 4

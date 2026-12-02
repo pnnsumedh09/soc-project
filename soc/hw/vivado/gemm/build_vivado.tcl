@@ -3,10 +3,10 @@ proc setting {name fallback} {
     if {[info exists ::env($name)]} { return $::env($name) }
     return $fallback
 }
-set mhz [setting SOC_GEMM_HW_MHZ 100]
+set mhz [setting SOC_GEMM_HW_MHZ 150]
 set burst [setting SOC_GEMM_HW_BURST 64]
 set outstanding [setting SOC_GEMM_HW_OUTSTANDING 8]
-set bits [setting SOC_GEMM_WEIGHT_BITS 8]
+set bits [setting SOC_GEMM_WEIGHT_BITS 4]
 set board_part [setting SOC_GEMM_BOARD_PART ""]
 set ps_config [setting SOC_GEMM_PS_CONFIG ""]
 set jobs [setting SOC_GEMM_JOBS 8]
