@@ -17,7 +17,7 @@
  *   SOC_GEMV_BACKEND=emul override backend (default fpga with FPGA support, else emul)
  *   SOC_GEMV_VERIFY=1     recompute every offloaded GEMV with llama.cpp's vec_dot and
  *                         record the difference (slow; for testing)
- *   SOC_GEMV_STATS=1      print statistics to stderr at exit
+ *   SOC_GEMV_STATS=1      print statistics to stdout at exit
  *   SOC_GEMV_STRICT=1     abort instead of falling back to the CPU on backend errors
  *   SOC_GEMV_TRACE=0      disable verbose dispatch and FPGA tracing (default: on)
  *   SOC_GEMV_BANDWIDTH=0  disable estimated per-port payload bandwidth (default: on)

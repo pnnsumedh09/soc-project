@@ -224,7 +224,8 @@ ggml_backend_t ggml_backend_cpu_init(void) {
     soc_trace_build();
     soc_trace_log("CPU_BACKEND_INIT", "SoC matmul hook compiled into GGML CPU backend");
 #else
-    fprintf(stderr, "[soc-fpga] event=BUILD_HOOK ggml_soc_hook=0 FPGA offload unavailable in this binary\n");
+    fprintf(stdout, "[soc-fpga] event=BUILD_HOOK ggml_soc_hook=0 FPGA offload unavailable in this binary\n");
+    fflush(stdout);
 #endif
     // initialize CPU backend now to avoid slowing the first graph computation
     ggml_cpu_init();

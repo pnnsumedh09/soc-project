@@ -23,7 +23,8 @@ still work. Q6_K operations use the normal CPU path even in strict mode.
 
 Full tracing is enabled in the source so the grader's default build/run prints
 hook decisions, initialization stages, FPGA submission/completion, CPU routing,
-and errors without runtime flags. These logs go to stderr and are flushed.
+and errors without runtime flags. All SoC diagnostics go to stdout and are
+explicitly flushed, including on strict-mode failure, as requested by the TA.
 The grader may display only an excerpt of its captured server log. This
 diagnostic submission includes logging overhead; the previous performance
 benchmark explicitly disabled tracing.

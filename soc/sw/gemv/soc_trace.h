@@ -13,6 +13,8 @@ uint64_t soc_trace_begin(void);
 uint64_t soc_trace_id(void);
 void soc_trace_end(void);
 void soc_trace_bandwidth(uint32_t rows, uint32_t blocks, uint32_t columns, uint64_t elapsed_ns);
+void soc_trace_printf(const char *format, ...)
+    __attribute__((format(printf, 1, 2)));
 void soc_trace_log(const char *event, const char *format, ...)
     __attribute__((format(printf, 2, 3)));
 int soc_trace_fail(const char *stage, int error, const char *format, ...)
