@@ -128,20 +128,20 @@ static void print_profile(void) {
         "activation_copy", "activation_sync",
         "ownership_checks", "hal_submit_wait", "output_sync", "output_copy"
     };
-    fprintf(stderr, "soc_gemv XRT profile: attempts=%llu successful=%llu failed=%llu\n",
+    soc_trace_printf("soc_gemv XRT profile: attempts=%llu successful=%llu failed=%llu\n",
             (unsigned long long)g.attempts, (unsigned long long)g.successful,
             (unsigned long long)g.failed);
-    fprintf(stderr, "  run_total %.6f s\n", g.run_ns * 1e-9);
+    soc_trace_printf("  run_total %.6f s\n", g.run_ns * 1e-9);
     uint64_t accounted = 0;
     for (unsigned i = 0; i < PROFILE_PHASES; ++i) {
         accounted += g.phase_ns[i];
-        fprintf(stderr, "  %-20s %.6f s %6.2f%%\n", names[i], g.phase_ns[i] * 1e-9,
+        soc_trace_printf("  %-20s %.6f s %6.2f%%\n", names[i], g.phase_ns[i] * 1e-9,
                 g.run_ns ? 100.0 * (double)g.phase_ns[i] / (double)g.run_ns : 0.0);
     }
     uint64_t other = g.run_ns > accounted ? g.run_ns - accounted : 0;
-    fprintf(stderr, "  %-20s %.6f s %6.2f%%\n", "other", other * 1e-9,
+    soc_trace_printf("  %-20s %.6f s %6.2f%%\n", "other", other * 1e-9,
             g.run_ns ? 100.0 * (double)other / (double)g.run_ns : 0.0);
-    fprintf(stderr, "  HAL timing includes register programming and CPU polling; not pure FPGA compute time.\n");
+    soc_trace_printf("  HAL timing includes register programming and CPU polling; not pure FPGA compute time.\n");
     g.attempts = g.successful = g.failed = g.run_ns = 0;
     memset(g.phase_ns, 0, sizeof(g.phase_ns));
 }
@@ -153,9 +153,8 @@ static int marker(char value) {
 }
 static void quarantine(void) {
     soc_trace_fail("DMA_QUARANTINE", EIO, "completion_unknown=1 no_CPU_fallback=1 buffers_retained=1");
-    fprintf(stderr, "soc_gemv XRT: unknown completion; retaining process, locks and DMA buffers.\n"
+    soc_trace_printf("soc_gemv XRT: unknown completion; retaining process, locks and DMA buffers.\n"
                     "Do not kill this process or reuse the accelerator. Capture UART output; shut down/reset the board.\n");
-    fflush(stderr);
     for (;;) pause();
 }
 static buffer *lookup(const void *cpu, uint64_t device, size_t bytes) {
@@ -266,7 +265,7 @@ static void shutdown_backend(void) {
 static int init_backend(void) {
     soc_trace_log("XRT_INIT_BEGIN", "uid=%ld euid=%ld gid=%ld device_index=0 bank=0", (long)getuid(), (long)geteuid(), (long)getgid());
 #if !defined(SOC_GEMV_XRT_TEST) && (!defined(__linux__) || !defined(__aarch64__) || defined(__AARCH64EB__))
-    fprintf(stderr, "soc_gemv XRT: little-endian Linux/AArch64 required\n");
+    soc_trace_printf("soc_gemv XRT: little-endian Linux/AArch64 required\n");
     return soc_trace_fail("XRT_PLATFORM_ERROR", ENOTSUP, "requires=little_endian_Linux_AArch64");
 #endif
     if (g.ready) return 0;
@@ -304,7 +303,7 @@ static int init_backend(void) {
     soc_trace_log("DMA_PREVIOUS_MARKER", "bytes=%zd value=0x%02x", got, (unsigned char)previous);
     if (got < 0) goto bad;
     if (got < 0 || (got == 1 && previous != '0')) {
-        fprintf(stderr, "soc_gemv XRT: uncleared DMA marker; establish hardware reset before clearing it\n");
+        soc_trace_printf("soc_gemv XRT: uncleared DMA marker; establish hardware reset before clearing it\n");
         errno = EBUSY; goto bad;
     }
     stage = "dlopen_xrt";
@@ -354,7 +353,7 @@ static int init_backend(void) {
     if (marker('0')) goto bad;
     g.ready = 1;
     soc_trace_log("XRT_INIT_OK", "uio=%s register_access=OK xrt_device_open=1 FPGA_job_not_started=1", device);
-    fprintf(stderr, "soc_gemv XRT: UIO=%s, bank=0, no software allocation cap\n",
+    soc_trace_printf("soc_gemv XRT: UIO=%s, bank=0, no software allocation cap\n",
             setting("SOC_GEMV_UIO_DEVICE", "/dev/uio4"));
     return 0;
 bad: {

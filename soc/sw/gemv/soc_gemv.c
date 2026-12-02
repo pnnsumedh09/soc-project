@@ -105,7 +105,7 @@ static void init_once(void)
 #endif
     } else {
         soc_trace_fail("BACKEND_SELECT_ERROR", EINVAL, "requested=%s strict=%d", name, g_strict);
-        fprintf(stderr, "soc_gemv: unknown backend '%s'\n", name);
+        soc_trace_printf("soc_gemv: unknown backend '%s'\n", name);
         if (g_strict)
             abort();
         g_enabled = 0;
@@ -120,7 +120,7 @@ static void init_once(void)
             int saved = errno;
             soc_trace_fail("BACKEND_INIT_ERROR", saved, "backend=%s backend_rc=%d action=%s",
                            g_be->name, rc, g_strict ? "abort" : "disable_offload_use_CPU");
-            fprintf(stderr, "soc_gemv: backend '%s' init failed: rc=%d errno=%d (%s)\n",
+            soc_trace_printf("soc_gemv: backend '%s' init failed: rc=%d errno=%d (%s)\n",
                     g_be->name, rc, saved, strerror(saved));
             if (g_strict) abort();
             g_enabled = 0;
@@ -130,7 +130,7 @@ static void init_once(void)
     }
     if (!g_enabled) soc_trace_log("CPU_ONLY", "offload_enabled=0 backend=%s", g_be ? g_be->name : "none");
 
-    fprintf(stderr, "soc_gemv: %s (backend=%s verify=%d stats=%d strict=%d)\n",
+    soc_trace_printf("soc_gemv: %s (backend=%s verify=%d stats=%d strict=%d)\n",
             g_enabled ? "enabled" : "disabled", g_be ? g_be->name : "none",
             g_verify, g_print_stats, g_strict);
 
@@ -244,7 +244,7 @@ static void fill_slot(slot_t *s)
     else if (repack_into(s) != 0) failed = "repack_or_sync_weights";
     if (failed) {
         soc_trace_fail("CACHE_ERROR", errno, "stage=%s weight=%p action=mark_CPU_ONLY", failed, s->w);
-        fprintf(stderr, "soc_gemv: could not cache %u x %u matrix at %p (%zu + %zu B); using CPU for it\n",
+        soc_trace_printf("soc_gemv: could not cache %u x %u matrix at %p (%zu + %zu B); using CPU for it\n",
                 s->rows, s->nb * SOC_QK, s->w, qb, sb);
         if (s->q_handle) { g_be->free(s->q_handle); s->q_handle = NULL; }
         if (s->s_handle) { g_be->free(s->s_handle); s->s_handle = NULL; }
@@ -329,7 +329,7 @@ static void verify(const void *w, size_t stride, uint32_t rows, uint32_t nb,
     if (max_diff > g_st.max_abs_diff) g_st.max_abs_diff = max_diff;
     if (norm > g_st.max_norm_diff) {
         if (norm > 1e-3 && g_st.max_norm_diff <= 1e-3)
-            fprintf(stderr, "soc_gemv: WARNING verify: %u x %u x %u GEMM differs by %.3g of max|y|\n",
+            soc_trace_printf("soc_gemv: WARNING verify: %u x %u x %u GEMM differs by %.3g of max|y|\n",
                     rows, nb * SOC_QK, columns, norm);
         g_st.max_norm_diff = norm;
     }
@@ -409,7 +409,7 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
         } else {
             soc_trace_fail("BACKEND_RUN_ERROR", backend_errno, "backend=%s backend_rc=%d M=%u K=%u N=%u action=%s",
                            g_be->name, rc, rows, nb * SOC_QK, columns, g_strict ? "abort" : "CPU_fallback");
-            fprintf(stderr, "soc_gemv: backend run failed (%d) for %u x %u x %u\n",
+            soc_trace_printf("soc_gemv: backend run failed (%d) for %u x %u x %u\n",
                     rc, rows, nb * SOC_QK, columns);
             if (g_strict)
                 abort();
@@ -460,7 +460,7 @@ void soc_gemv_print_stats(void)
     soc_gemv_stats s;
     soc_gemv_get_stats(&s);
     double bt = s.backend_ns * 1e-9;
-    fprintf(stderr,
+    soc_trace_printf(
             "soc_gemv stats: backend=%s\n"
             "  offloaded calls   %llu: N=1 %llu, N>1 %llu, max N %u\n"
             "  output rows       %llu, CPU fallbacks %llu\n"
@@ -477,7 +477,7 @@ void soc_gemv_print_stats(void)
             (unsigned long long)s.tensors, s.repack_bytes / 1e6, s.repack_ns * 1e-9,
             (unsigned long long)s.stale_repacks);
     if (s.verified)
-        fprintf(stderr,
+        soc_trace_printf(
                 "  verify            %llu GEMVs, %llu rows, bit-exact rows %.2f%%, "
                 "max|diff| %.3g, max diff/max|y| %.3g\n",
                 (unsigned long long)s.verified, (unsigned long long)s.verified_rows,

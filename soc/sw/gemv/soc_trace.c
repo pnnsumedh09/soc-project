@@ -47,14 +47,27 @@ int soc_trace_enabled(void) {
 static void emit(const char *event, int error, const char *format, va_list args) {
     struct timespec ts = {0, 0};
     (void)clock_gettime(CLOCK_MONOTONIC, &ts);
-    flockfile(stderr);
-    fprintf(stderr, "[soc-fpga] pid=%ld call=%" PRIu64 " time=%lld.%09ld event=%s ",
+    flockfile(stdout);
+    fprintf(stdout, "[soc-fpga] pid=%ld call=%" PRIu64 " time=%lld.%09ld event=%s ",
             (long)getpid(), current_call, (long long)ts.tv_sec, ts.tv_nsec, event);
-    if (error >= 0) fprintf(stderr, "rc=-1 errno=%d (%s) ", error, error ? strerror(error) : "not supplied by failing operation");
-    vfprintf(stderr, format, args);
-    fputc('\n', stderr);
-    fflush(stderr);
-    funlockfile(stderr);
+    if (error >= 0) fprintf(stdout, "rc=-1 errno=%d (%s) ", error, error ? strerror(error) : "not supplied by failing operation");
+    vfprintf(stdout, format, args);
+    fputc('\n', stdout);
+    fflush(stdout);
+    funlockfile(stdout);
+}
+
+void soc_trace_printf(const char *format, ...) {
+    int saved = errno;
+    va_list args;
+    va_start(args, format);
+    flockfile(stdout);
+    vfprintf(stdout, format, args);
+    // Preserve diagnostics when strict mode aborts with stdout redirected.
+    fflush(stdout);
+    funlockfile(stdout);
+    va_end(args);
+    errno = saved;
 }
 
 void soc_trace_log(const char *event, const char *format, ...) {

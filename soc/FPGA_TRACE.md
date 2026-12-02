@@ -15,10 +15,14 @@ diagnostics; use the new `build-ultra96-q4-debug/bin/` outputs for this test.
 
 ## Trace events
 
-The submission branch enables verbose stderr tracing by default for grader
+The submission branch enables verbose stdout tracing by default for grader
 diagnostics. No environment flag is required. `SOC_GEMV_TRACE=0` explicitly
 disables progress messages; errors and the bandwidth summary still print.
 Logging and flushing affect timing.
+All SoC trace/error events, summaries and backend diagnostics use stdout and
+are explicitly flushed, including before a strict-mode abort. Normal upstream
+llama.cpp logging is unchanged. Separate stdout and stderr when checking this;
+merging them with `2>&1` cannot establish which stream received a diagnostic.
 Rebuild llama-cli/llama-server to use it. The hardware and register map are unchanged.
 
 Each line starts with `[soc-fpga] pid=... call=... time=... event=...`.
@@ -135,3 +139,5 @@ kernel error, shape rejection and register-read counts.
 `test_trace_xrt_init.c` is compiled with `SOC_GEMV_XRT_TEST` and tests initialization
 errors against temporary sysfs/lock paths with an absent XRT library.
 These tests do not execute FPGA hardware.
+`test_trace_stdout.c` also supports an `abort` argument so a test runner can
+capture stdout and stderr separately and verify diagnostics survive SIGABRT.
