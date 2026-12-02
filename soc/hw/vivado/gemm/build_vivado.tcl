@@ -133,10 +133,10 @@ set_property -dict [list \
 # fixed PL0 divider of 15 (100 MHz). In advanced clock mode the requested
 # frequency alone does not update that divider. Select the matching divider;
 # the implemented-period check below remains mandatory.
-if {$ps_config ne "" && $mhz == 150} {
+if {$mhz == 150} {
     set_property CONFIG.PSU__CRL_APB__PL0_REF_CTRL__DIVISOR0 {10} $ps
 }
-if {$ps_config ne "" && $mhz == 250} {
+if {$mhz == 250} {
     set_property CONFIG.PSU__CRL_APB__PL0_REF_CTRL__DIVISOR0 {6} $ps
 }
 
