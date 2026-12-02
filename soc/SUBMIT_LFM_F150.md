@@ -37,6 +37,13 @@ and submission/completion events if those stages succeed. Explicit UIO
 overrides still take precedence; leave them unset on the grader. This source
 fix requires rebuilt executables, not a new bitstream or model.
 
+The grader also lacks a device-tree binding for the accelerator, so there may
+be no matching UIO device at all. The follow-up backend change maps the
+`0xa0000000` control window through `/dev/mem` when automatic UIO discovery
+finds none. It keeps the same XRT allocator and hardware ABI. On a board with
+the UIO binding, it still uses UIO. This direct-map path has passed a simulated
+control-register test; grader hardware validation is pending.
+
 The HLS source and register interface are unchanged. Fresh F150 HLS/RTL
 co-simulation passed with compute II=1. The user reported a successful fresh
 Vivado build with period 6.666 ns, WNS +1.027 ns and WHS +0.010 ns.

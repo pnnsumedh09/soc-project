@@ -37,9 +37,13 @@ needed for the grader. This fixes the run-274 failure reading the absent
 With only one set, the other path is derived from its `uioN` identifier;
 nonstandard aliases require both paths. Explicit overrides are validated and
 do not silently fall back to discovery. Clear old overrides to test discovery.
-No matching device reports `UIO_NOT_FOUND`; multiple matches report
-`UIO_AMBIGUOUS`. Discovery cannot create a missing kernel UIO binding or load
-an overlay. The legacy u-dma-buf adapter is unchanged by this XRT fix.
+When no matching UIO binding exists, the XRT backend opens `/dev/mem` and
+maps the 64 KiB control window at physical address `0xa0000000`. This removes
+the grader's device-tree dependency for control registers. The existing lock
+file serializes jobs in either mode. Explicit UIO overrides and ambiguous
+matches remain hard errors. Direct mapping still requires `/dev/mem` access
+and a correctly programmed FPGA; it does not load an overlay. The legacy
+u-dma-buf adapter is unchanged.
 
 Each line starts with `[soc-fpga] pid=... call=... time=... event=...`.
 `call` identifies one logical GGML matmul execution, logged once by worker 0.
@@ -154,7 +158,8 @@ It also supports runs with offload disabled and tracing disabled.
 `test_trace_hal.c` uses mock registers for success, timeout, invalid status,
 kernel error, shape rejection and register-read counts.
 `test_trace_xrt_init.c` is compiled with `SOC_GEMV_XRT_TEST` and tests initialization
-errors against temporary sysfs/lock paths with an absent XRT library.
+errors against temporary sysfs/lock paths and a successful direct control map
+against a sparse simulated memory file and fake XRT library.
 These tests do not execute FPGA hardware.
 `test_trace_stdout.c` also supports an `abort` argument so a test runner can
 capture stdout and stderr separately and verify diagnostics survive SIGABRT.
@@ -162,6 +167,6 @@ capture stdout and stderr separately and verify diagnostics survive SIGABRT.
 Run `python3 soc/tests/test_uio_discovery.py` with a native C compiler. It uses
 temporary sysfs trees to test changed UIO numbers, symlinked class entries,
 mapping validation, missing/duplicate matches, and explicit overrides. It also
-tests the XRT initialization path with a deliberately missing library and
-checks that diagnostics reach stdout and retain errno. It performs no MMIO or
-FPGA computation.
+tests XRT initialization with a missing library, then with no UIO binding and
+a simulated physical control map. It checks stdout diagnostics and errno.
+It performs no real FPGA computation.

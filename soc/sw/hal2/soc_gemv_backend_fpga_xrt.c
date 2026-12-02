@@ -1,4 +1,4 @@
-/* PYNQ/ZynqMP adapter: existing UIO control HAL and XRT DDR buffers. */
+/* PYNQ/ZynqMP adapter: UIO or /dev/mem control registers and XRT DDR buffers. */
 #define _DEFAULT_SOURCE 1
 #define _DARWIN_C_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
@@ -45,14 +45,14 @@ static struct {
     buffer *buffers, *x, *y;
     size_t x_capacity, y_capacity;
     size_t used;
-    int uio, lock, ready;
+    int control_fd, lock, ready;
     void *register_mapping;
     volatile uint32_t *registers;
     soc_gemv_hal hal;
     uint64_t timeout;
     int profile;
     uint64_t attempts, successful, failed, run_ns, phase_ns[PROFILE_PHASES];
-} g = {.uio = -1, .lock = -1};
+} g = {.control_fd = -1, .lock = -1};
 
 #define fail(error) soc_trace_fail("XRT_ERROR", (error), "function=%s line=%d", __func__, __LINE__)
 static const char *setting(const char *name, const char *fallback) {
@@ -241,9 +241,9 @@ static void shutdown_backend(void) {
     g.x_capacity = g.y_capacity = 0;
     if (g.register_mapping) munmap(g.register_mapping, SOC_GEMV_REG_BYTES);
     g.register_mapping = NULL; g.registers = NULL;
-    if (g.uio >= 0) close(g.uio);
+    if (g.control_fd >= 0) close(g.control_fd);
     if (g.device) g.close(g.device);
-    g.device = NULL; g.uio = -1;
+    g.device = NULL; g.control_fd = -1;
     if (g.library) dlclose(g.library);
     g.library = NULL;
     if (g.lock >= 0) close(g.lock);
@@ -263,12 +263,36 @@ static int init_backend(void) {
     const char *lock_path = setting("SOC_GEMV_LOCK_FILE", "/run/soc-gemv-a0000000.lock");
     const char *library = setting("SOC_GEMV_XRT_LIBRARY", "libxrt_core.so");
     const char *device = uio.device;
+    int direct_control = 0;
     const char *stage = "resolve_uio";
+#ifdef SOC_GEMV_XRT_TEST
+    const char *uio_class = setting("SOC_GEMV_TEST_UIO_CLASS", "/sys/class/uio");
+    const char *memory_device = setting("SOC_GEMV_TEST_DEVMEM", "/dev/mem");
+#else
+    const char *uio_class = "/sys/class/uio";
+    const char *memory_device = "/dev/mem";
+#endif
     soc_trace_log("UIO_CONFIG", "device_override=%s sysfs_override=%s", setting("SOC_GEMV_UIO_DEVICE", "unset"), setting("SOC_GEMV_UIO_SYSFS", "unset"));
-    if (soc_gemv_uio_resolve("/sys/class/uio", "/dev", getenv("SOC_GEMV_UIO_DEVICE"),
-                             getenv("SOC_GEMV_UIO_SYSFS"), 0xa0000000ull, SOC_GEMV_REG_BYTES, &uio)) goto bad;
-    soc_trace_log("XRT_CONFIG", "uio=%s sysfs=%s lock=%s library=%s timeout_ms=%s",
-                  device, sysfs, lock_path, library, setting("SOC_GEMV_TIMEOUT_MS", "10000"));
+    if (soc_gemv_uio_resolve(uio_class, "/dev", getenv("SOC_GEMV_UIO_DEVICE"),
+                             getenv("SOC_GEMV_UIO_SYSFS"), 0xa0000000ull, SOC_GEMV_REG_BYTES, &uio)) {
+        int discovery_error = errno;
+        // An unregistered accelerator has no UIO device on the grader board.
+        // Explicit overrides and ambiguous/invalid mappings remain hard errors.
+        if ((getenv("SOC_GEMV_UIO_DEVICE") && *getenv("SOC_GEMV_UIO_DEVICE")) ||
+            (getenv("SOC_GEMV_UIO_SYSFS") && *getenv("SOC_GEMV_UIO_SYSFS")) ||
+            (discovery_error != ENOENT && discovery_error != ENODEV)) {
+            errno = discovery_error;
+            goto bad;
+        }
+        direct_control = 1;
+        device = memory_device;
+        sysfs = "none";
+        soc_trace_log("CONTROL_FALLBACK", "reason=no_matching_UIO device=%s phys=0xa0000000 bytes=%u",
+                      device, SOC_GEMV_REG_BYTES);
+    }
+    soc_trace_log("XRT_CONFIG", "control=%s mode=%s sysfs=%s lock=%s library=%s timeout_ms=%s",
+                  device, direct_control ? "devmem" : "uio", sysfs, lock_path, library,
+                  setting("SOC_GEMV_TIMEOUT_MS", "10000"));
     stage = "parse_timeout";
     if (number(setting("SOC_GEMV_TIMEOUT_MS", "10000"), &timeout) || !timeout || timeout > 600000) {
         soc_trace_fail("XRT_TIMEOUT_CONFIG_ERROR", EINVAL, "value=%s allowed_ms=1..600000", setting("SOC_GEMV_TIMEOUT_MS", "10000"));
@@ -314,19 +338,25 @@ static int init_backend(void) {
     if (!g.device) soc_trace_log("XRT_OPEN_FAILED", "xrt_errno=%d", errno);
     if (!g.device) { errno = ENODEV; goto bad; }
     soc_trace_log("XRT_DEVICE_OK", "device_index=0");
-    stage = "open_uio_device";
+    stage = direct_control ? "open_devmem" : "open_uio_device";
     soc_trace_log("XRT_INIT_STEP", "step=%s path=%s", stage, device);
-    g.uio = open(device, O_RDWR | O_SYNC | O_CLOEXEC);
-    if (g.uio < 0) goto bad;
-    stage = "flock_uio_device";
-    if (flock(g.uio, LOCK_EX | LOCK_NB)) goto bad;
-    stage = "mmap_uio_registers";
-    soc_trace_log("XRT_INIT_STEP", "step=%s bytes=%u", stage, SOC_GEMV_REG_BYTES);
-    g.register_mapping = mmap(NULL, SOC_GEMV_REG_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, g.uio, 0);
+    g.control_fd = open(device, O_RDWR | O_SYNC | O_CLOEXEC);
+    if (g.control_fd < 0) goto bad;
+    if (!direct_control) {
+        stage = "flock_uio_device";
+        if (flock(g.control_fd, LOCK_EX | LOCK_NB)) goto bad;
+    }
+    stage = direct_control ? "mmap_devmem_registers" : "mmap_uio_registers";
+    off_t map_offset = direct_control ? (off_t)0xa0000000ull : 0;
+    soc_trace_log("XRT_INIT_STEP", "step=%s phys=0x%llx bytes=%u", stage,
+                  (unsigned long long)map_offset, SOC_GEMV_REG_BYTES);
+    g.register_mapping = mmap(NULL, SOC_GEMV_REG_BYTES, PROT_READ | PROT_WRITE,
+                              MAP_SHARED, g.control_fd, map_offset);
     if (g.register_mapping == MAP_FAILED) { g.register_mapping = NULL; goto bad; }
     g.registers = g.register_mapping;
     stage = "check_initial_control_register";
-    soc_trace_log("UIO_MMAP_OK", "cpu_address=%p next=read_control", g.register_mapping);
+    soc_trace_log("CONTROL_MMAP_OK", "mode=%s cpu_address=%p next=read_control",
+                  direct_control ? "devmem" : "uio", g.register_mapping);
     uint32_t ctrl = read32(NULL, SOC_GEMV_REG_CTRL);
     soc_trace_log("UIO_INITIAL_CONTROL", "ctrl=0x%08x idle=%u done=%u start=%u", ctrl,
                   !!(ctrl & SOC_GEMV_IDLE), !!(ctrl & SOC_GEMV_DONE), !!(ctrl & SOC_GEMV_START));
@@ -337,13 +367,14 @@ static int init_backend(void) {
     stage = "clear_dma_marker";
     if (marker('0')) goto bad;
     g.ready = 1;
-    soc_trace_log("XRT_INIT_OK", "uio=%s register_access=OK xrt_device_open=1 FPGA_job_not_started=1", device);
-    soc_trace_printf("soc_gemv XRT: UIO=%s, bank=0, no software allocation cap\n",
-            device);
+    soc_trace_log("XRT_INIT_OK", "control=%s mode=%s register_access=OK xrt_device_open=1 FPGA_job_not_started=1",
+                  device, direct_control ? "devmem" : "uio");
+    soc_trace_printf("soc_gemv XRT: control=%s, bank=0, no software allocation cap\n", device);
     return 0;
 bad: {
     int saved = errno;
-    soc_trace_fail("XRT_INIT_ERROR", saved, "stage=%s uio=%s sysfs=%s lock=%s library=%s", stage, device, sysfs, lock_path, library);
+    soc_trace_fail("XRT_INIT_ERROR", saved, "stage=%s control=%s mode=%s sysfs=%s lock=%s library=%s",
+                   stage, device, direct_control ? "devmem" : "uio", sysfs, lock_path, library);
     shutdown_backend(); errno = saved; return -1;
 }}
 static int alloc_backend(size_t bytes, void **cpu, uint64_t *device, void **handle) {

@@ -123,4 +123,33 @@ with tempfile.TemporaryDirectory(prefix="soc-uio-test-") as tmp:
     output = execute([xrt_probe, errno.EINVAL], env)
     assert "event=UIO_OVERRIDE_ERROR" in output and "stage=resolve_uio" in output, output
     print("PASS: XRT initialization preserves selection failure errno on stdout")
-    print("UIO discovery: {} resolver cases and 2 XRT integration cases passed".format(count[0]))
+
+    fake_xrt = tmp / ("fake-xrt.dylib" if os.uname().sysname == "Darwin" else "fake-xrt.so")
+    execute([cc, "-std=c11", "-DSOC_GEMM_WEIGHT_BITS=4",
+             "-I" + str(ROOT / "soc/third_party/xrt/include/xrt"),
+             "-dynamiclib" if os.uname().sysname == "Darwin" else "-shared",
+             "-fPIC", ROOT / "soc/tests/fake_xrt_for_control_test.c", "-o", fake_xrt])
+    empty_class = tmp / "empty-uio"
+    empty_class.mkdir()
+    fake_memory = tmp / "fake-devmem"
+    fd = os.open(str(fake_memory), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        os.ftruncate(fd, 0xa0000000 + 0x10000)
+        os.pwrite(fd, (4).to_bytes(4, "little"), 0xa0000000)
+    finally:
+        os.close(fd)
+    env = dict(ENV, SOC_GEMV_TEST_UIO_CLASS=str(empty_class),
+               SOC_GEMV_TEST_DEVMEM=str(fake_memory),
+               SOC_GEMV_LOCK_FILE=str(tmp / "direct-control.lock"),
+               SOC_GEMV_XRT_LIBRARY=str(fake_xrt))
+    output = execute([xrt_probe, 0], env)
+    assert "event=CONTROL_FALLBACK " in output, output
+    assert "event=CONTROL_MMAP_OK mode=devmem " in output, output
+    assert "event=XRT_INIT_OK control=" in output, output
+    print("PASS: no UIO binding falls back to physical control mapping")
+
+    env["SOC_GEMV_TEST_DEVMEM"] = str(tmp / "missing-devmem")
+    output = execute([xrt_probe, errno.ENOENT], env)
+    assert "stage=open_devmem" in output, output
+    print("PASS: missing /dev/mem reports the precise initialization stage")
+    print("UIO discovery: {} resolver cases and 4 XRT integration cases passed".format(count[0]))
