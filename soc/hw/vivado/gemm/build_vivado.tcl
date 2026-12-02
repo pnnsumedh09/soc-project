@@ -17,7 +17,7 @@ if {![string is wideinteger -strict $base] || $base < 0xA0000000 || $base > 0xAF
 }
 set part [setting SOC_GEMM_HW_PART xczu3eg-sbva484-1-i]
 set board_repo [setting SOC_GEMM_BOARD_REPO ""]
-if {$mhz ni {100 150 200} || $burst ni {1 4 16 64 256} || $bits ni {4 8} ||
+if {$mhz ni {100 150 200 300} || $burst ni {1 4 16 64 256} || $bits ni {4 8} ||
     ![string is integer -strict $outstanding] || $outstanding < 1 || $outstanding > 32 ||
     ![string is integer -strict $jobs] || $jobs < 1} {
     error "Invalid weight bits, MHz, burst, outstanding request count, or job count"
@@ -131,10 +131,12 @@ set_property -dict [list \
 
 # The extracted Ultra96-V2 PS preset uses the 1500 MHz IOPLL with a
 # fixed PL0 divider of 15 (100 MHz). In advanced clock mode the requested
-# frequency alone does not update that divider. Select 1500 / 10 for the
-# 150 MHz experiment; the implemented-period check below remains mandatory.
-if {$ps_config ne "" && $mhz == 150} {
-    set_property CONFIG.PSU__CRL_APB__PL0_REF_CTRL__DIVISOR0 {10} $ps
+# frequency alone does not update that divider. Select 1500 / 10 for
+# 150 MHz or 1500 / 5 for 300 MHz. Keep the implemented-period check below.
+if {$ps_config ne "" && $mhz in {150 300}} {
+    set_property -dict [list \
+        CONFIG.PSU__CRL_APB__PL0_REF_CTRL__DIVISOR0 [expr {1500 / $mhz}] \
+        CONFIG.PSU__CRL_APB__PL0_REF_CTRL__DIVISOR1 {1}] $ps
 }
 
 
