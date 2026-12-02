@@ -6,7 +6,12 @@
 #include "ggml-impl.h"
 #include "amx/amx.h"
 
+#ifdef GGML_SOC_GEMV
+#include "soc_trace.h"
+#endif
+
 #include <cctype>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -215,6 +220,12 @@ static ggml_guid_t ggml_backend_cpu_guid(void) {
 }
 
 ggml_backend_t ggml_backend_cpu_init(void) {
+#ifdef GGML_SOC_GEMV
+    soc_trace_build();
+    soc_trace_log("CPU_BACKEND_INIT", "SoC matmul hook compiled into GGML CPU backend");
+#else
+    fprintf(stderr, "[soc-fpga] event=BUILD_HOOK ggml_soc_hook=0 FPGA offload unavailable in this binary\n");
+#endif
     // initialize CPU backend now to avoid slowing the first graph computation
     ggml_cpu_init();
 

@@ -6,6 +6,7 @@ set(SOC_SW_DIR "${GGML_SOC_DIR}/sw")
 set(SOC_GEMV_SOURCES
     "${SOC_SW_DIR}/repack/soc_repack.c"
     "${SOC_SW_DIR}/gemv/soc_gemv.c"
+    "${SOC_SW_DIR}/gemv/soc_trace.c"
     "${SOC_SW_DIR}/gemv/soc_gemv_backend_emul.c")
 
 set(GGML_SOC_GEMM_WEIGHT_BITS 8 CACHE STRING

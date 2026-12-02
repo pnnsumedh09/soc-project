@@ -5,6 +5,7 @@
 #define _FILE_OFFSET_BITS 64
 #include "soc_gemv_backend.h"
 #include "soc_gemv_hal.h"
+#include "soc_trace.h"
 #include <xrt.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -52,7 +53,7 @@ static struct {
     uint64_t attempts, successful, failed, run_ns, phase_ns[PROFILE_PHASES];
 } g = {.uio = -1, .lock = -1};
 
-static int fail(int error) { errno = error; return -1; }
+#define fail(error) soc_trace_fail("XRT_ERROR", (error), "function=%s line=%d", __func__, __LINE__)
 static const char *setting(const char *name, const char *fallback) {
     const char *value = getenv(name);
     return value && *value ? value : fallback;
@@ -73,10 +74,14 @@ static int attribute(const char *directory, const char *name, uint64_t *result) 
     int n = snprintf(path, sizeof(path), "%s/%s", directory, name);
     if (n < 0 || (size_t)n >= sizeof(path)) return fail(ENAMETOOLONG);
     FILE *file = fopen(path, "r");
-    if (!file) return -1;
+    if (!file) return soc_trace_fail("UIO_ATTRIBUTE_OPEN_ERROR", errno, "path=%s", path);
     int ok = fgets(value, sizeof(value), file) != NULL;
+    int saved = errno;
     fclose(file);
-    return ok ? number(value, result) : fail(EIO);
+    if (!ok) return soc_trace_fail("UIO_ATTRIBUTE_READ_ERROR", saved ? saved : EIO, "path=%s", path);
+    if (number(value, result)) return soc_trace_fail("UIO_ATTRIBUTE_PARSE_ERROR", errno, "path=%s", path);
+    soc_trace_log("UIO_ATTRIBUTE", "path=%s value=0x%llx", path, (unsigned long long)*result);
+    return 0;
 }
 static void barrier(void *unused) {
     (void)unused;
@@ -101,7 +106,10 @@ static void write32(void *unused, uint32_t offset, uint32_t value) {
 static uint64_t now_ns(void *unused) {
     (void)unused;
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts)) abort();
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) {
+        soc_trace_fail("XRT_CLOCK_ERROR", errno, "action=abort");
+        abort();
+    }
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 static uint64_t profile_start(void) {
@@ -138,9 +146,13 @@ static void print_profile(void) {
     memset(g.phase_ns, 0, sizeof(g.phase_ns));
 }
 static int marker(char value) {
-    return pwrite(g.lock, &value, 1, 0) == 1 ? 0 : fail(EIO);
+    ssize_t rc = pwrite(g.lock, &value, 1, 0);
+    if (rc != 1) return soc_trace_fail("DMA_MARKER_ERROR", rc < 0 ? errno : EIO, "value=%c rc=%zd", value, rc);
+    soc_trace_log("DMA_MARKER", "value=%c", value);
+    return 0;
 }
 static void quarantine(void) {
+    soc_trace_fail("DMA_QUARANTINE", EIO, "completion_unknown=1 no_CPU_fallback=1 buffers_retained=1");
     fprintf(stderr, "soc_gemv XRT: unknown completion; retaining process, locks and DMA buffers.\n"
                     "Do not kill this process or reuse the accelerator. Capture UART output; shut down/reset the board.\n");
     fflush(stderr);
@@ -162,30 +174,41 @@ static void release(buffer *b) {
     free(b);
 }
 static int allocate_buffer(size_t bytes, buffer **out) {
+    soc_trace_log("XRT_ALLOC_BEGIN", "requested_bytes=%zu used_bytes=%zu", bytes, g.used);
     if (!bytes || bytes > SIZE_MAX - 4095) return fail(EINVAL);
     bytes = (bytes + 4095) & ~(size_t)4095;
     buffer *b = calloc(1, sizeof(*b));
-    if (!b) return -1;
+    if (!b) return soc_trace_fail("XRT_ALLOC_METADATA_ERROR", errno, "bytes=%zu", bytes);
     /* Bank 0, default BO flags: the same allocation mode as PYNQ allocate. */
     b->bo = g.alloc(g.device, bytes, 0, 0);
-    if (b->bo >= 0x80000000u) { free(b); return fail(ENOMEM); }
+    if (b->bo >= 0x80000000u) {
+        soc_trace_fail("XRT_ALLOC_BO_ERROR", ENOMEM, "bo=0x%x bytes=%zu xrt_errno=%d", b->bo, bytes, errno);
+        free(b); return -1;
+    }
     struct xclBOProperties properties;
     memset(&properties, 0, sizeof(properties));
-    if (g.properties(g.device, b->bo, &properties) || properties.size < bytes ||
+    int rc = g.properties(g.device, b->bo, &properties);
+    soc_trace_log("XRT_BO_PROPERTIES", "bo=%u rc=%d address=0x%llx size=%llu requested=%zu",
+                  b->bo, rc, (unsigned long long)properties.paddr, (unsigned long long)properties.size, bytes);
+    if (rc || properties.size < bytes ||
         properties.size > SIZE_MAX || properties.paddr % 4096 ||
         properties.paddr >= 0x80000000ull ||
         properties.size > 0x80000000ull - properties.paddr) {
-        g.free(g.device, b->bo); free(b); return fail(EINVAL);
+        soc_trace_fail("XRT_BO_PROPERTIES_ERROR", EINVAL, "bo=%u rc=%d address=0x%llx size=%llu requested=%zu required_DDR_end=0x80000000",
+                       b->bo, rc, (unsigned long long)properties.paddr, (unsigned long long)properties.size, bytes);
+        g.free(g.device, b->bo); free(b); errno = EINVAL; return -1;
     }
     b->bytes = (size_t)properties.size;
     b->device = properties.paddr;
     for (buffer *other = g.buffers; other; other = other->next) {
         if (b->device < other->device + other->bytes && other->device < b->device + b->bytes) {
+            soc_trace_fail("XRT_BO_OVERLAP_ERROR", EINVAL, "bo=%u other_bo=%u", b->bo, other->bo);
             g.free(g.device, b->bo); free(b); return fail(EINVAL);
         }
     }
     b->cpu = g.map(g.device, b->bo, true);
     if (!b->cpu || b->cpu == MAP_FAILED || (uintptr_t)b->cpu % 4096) {
+        soc_trace_fail("XRT_BO_MAP_ERROR", EIO, "bo=%u cpu=%p xrt_errno=%d", b->bo, b->cpu, errno);
         if (b->cpu && b->cpu != MAP_FAILED) munmap(b->cpu, b->bytes);
         g.free(g.device, b->bo); free(b); return fail(EIO);
     }
@@ -193,10 +216,16 @@ static int allocate_buffer(size_t bytes, buffer **out) {
     g.buffers = b;
     g.used += b->bytes;
     *out = b;
+    soc_trace_log("XRT_ALLOC_OK", "bo=%u cpu=%p device=0x%llx bytes=%zu used_bytes=%zu",
+                  b->bo, b->cpu, (unsigned long long)b->device, b->bytes, g.used);
     return 0;
 }
 static int synchronize(buffer *b, enum xclBOSyncDirection direction, size_t bytes) {
-    if (g.sync(g.device, b->bo, direction, bytes, 0)) return fail(EIO);
+    const char *name = direction == XCL_BO_SYNC_BO_TO_DEVICE ? "CPU_to_device" : "device_to_CPU";
+    soc_trace_log("XRT_SYNC_BEGIN", "bo=%u direction=%s bytes=%zu", b->bo, name, bytes);
+    int rc = g.sync(g.device, b->bo, direction, bytes, 0);
+    if (rc) return soc_trace_fail("XRT_SYNC_ERROR", EIO, "bo=%u direction=%s bytes=%zu xrt_rc=%d xrt_errno=%d", b->bo, name, bytes, rc, errno);
+    soc_trace_log("XRT_SYNC_OK", "bo=%u direction=%s bytes=%zu", b->bo, name, bytes);
     return 0;
 }
 static int ensure_work_buffers(size_t xb, size_t yb) {
@@ -217,6 +246,7 @@ static int ensure_work_buffers(size_t xb, size_t yb) {
     return 0;
 }
 static void shutdown_backend(void) {
+    soc_trace_log("XRT_SHUTDOWN", "ready=%d poisoned=%d used_bytes=%zu", g.ready, g.hal.poisoned, g.used);
     if (g.hal.poisoned) quarantine();
     print_profile();
     g.ready = 0;
@@ -234,60 +264,102 @@ static void shutdown_backend(void) {
     g.lock = -1;
 }
 static int init_backend(void) {
+    soc_trace_log("XRT_INIT_BEGIN", "uid=%ld euid=%ld gid=%ld device_index=0 bank=0", (long)getuid(), (long)geteuid(), (long)getgid());
 #if !defined(SOC_GEMV_XRT_TEST) && (!defined(__linux__) || !defined(__aarch64__) || defined(__AARCH64EB__))
     fprintf(stderr, "soc_gemv XRT: little-endian Linux/AArch64 required\n");
-    return fail(ENOTSUP);
+    return soc_trace_fail("XRT_PLATFORM_ERROR", ENOTSUP, "requires=little_endian_Linux_AArch64");
 #endif
     if (g.ready) return 0;
     g.profile = strcmp(setting("SOC_GEMV_PROFILE", "0"), "0") != 0;
     uint64_t base, size, offset, timeout;
     const char *sysfs = setting("SOC_GEMV_UIO_SYSFS", "/sys/class/uio/uio4/maps/map0");
-    if (attribute(sysfs, "addr", &base) || attribute(sysfs, "size", &size) ||
-        attribute(sysfs, "offset", &offset) || base != 0xa0000000ull ||
-        size < SOC_GEMV_REG_BYTES || offset ||
-        number(setting("SOC_GEMV_TIMEOUT_MS", "10000"), &timeout) || !timeout || timeout > 600000)
-        return fail(EINVAL);
+    const char *lock_path = setting("SOC_GEMV_LOCK_FILE", "/run/soc-gemv-a0000000.lock");
+    const char *library = setting("SOC_GEMV_XRT_LIBRARY", "libxrt_core.so");
+    const char *device = setting("SOC_GEMV_UIO_DEVICE", "/dev/uio4");
+    const char *stage = "read_uio_sysfs";
+    soc_trace_log("XRT_CONFIG", "uio=%s sysfs=%s lock=%s library=%s timeout_ms=%s",
+                  device, sysfs, lock_path, library, setting("SOC_GEMV_TIMEOUT_MS", "10000"));
+    if (attribute(sysfs, "addr", &base) || attribute(sysfs, "size", &size) || attribute(sysfs, "offset", &offset)) goto bad;
+    if (base != 0xa0000000ull || size < SOC_GEMV_REG_BYTES || offset) {
+        soc_trace_fail("UIO_MAPPING_ERROR", EINVAL, "base=0x%llx size=0x%llx offset=0x%llx expected_base=0xa0000000 min_size=0x%x offset_required=0",
+                       (unsigned long long)base, (unsigned long long)size, (unsigned long long)offset, SOC_GEMV_REG_BYTES);
+        goto bad;
+    }
+    stage = "parse_timeout";
+    if (number(setting("SOC_GEMV_TIMEOUT_MS", "10000"), &timeout) || !timeout || timeout > 600000) {
+        soc_trace_fail("XRT_TIMEOUT_CONFIG_ERROR", EINVAL, "value=%s allowed_ms=1..600000", setting("SOC_GEMV_TIMEOUT_MS", "10000"));
+        goto bad;
+    }
     g.timeout = timeout * 1000000ull;
-    g.lock = open(setting("SOC_GEMV_LOCK_FILE", "/run/soc-gemv-a0000000.lock"),
-                  O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (g.lock < 0 || flock(g.lock, LOCK_EX | LOCK_NB)) goto bad;
+    stage = "open_lock_file";
+    soc_trace_log("XRT_INIT_STEP", "step=%s path=%s", stage, lock_path);
+    g.lock = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (g.lock < 0) goto bad;
+    stage = "flock_lock_file";
+    if (flock(g.lock, LOCK_EX | LOCK_NB)) goto bad;
+    soc_trace_log("XRT_LOCK_OK", "path=%s", lock_path);
+    stage = "read_previous_dma_marker";
     char previous = 0;
     ssize_t got = pread(g.lock, &previous, 1, 0);
+    soc_trace_log("DMA_PREVIOUS_MARKER", "bytes=%zd value=0x%02x", got, (unsigned char)previous);
+    if (got < 0) goto bad;
     if (got < 0 || (got == 1 && previous != '0')) {
         fprintf(stderr, "soc_gemv XRT: uncleared DMA marker; establish hardware reset before clearing it\n");
         errno = EBUSY; goto bad;
     }
-    g.library = dlopen(setting("SOC_GEMV_XRT_LIBRARY", "libxrt_core.so"), RTLD_NOW | RTLD_LOCAL);
-    if (!g.library) { fprintf(stderr, "soc_gemv XRT: %s\n", dlerror()); errno = ENOENT; goto bad; }
+    stage = "dlopen_xrt";
+    soc_trace_log("XRT_INIT_STEP", "step=%s library=%s", stage, library);
+    g.library = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+    if (!g.library) { soc_trace_fail("XRT_LIBRARY_ERROR", ENOENT, "library=%s detail=%s", library, dlerror()); goto bad; }
 #define LOAD(member, symbol) do { \
+    stage = "dlsym_" #symbol; \
     void *symbol_address = dlsym(g.library, #symbol); \
     _Static_assert(sizeof(g.member) == sizeof(symbol_address), "Function pointer size"); \
     memcpy(&g.member, &symbol_address, sizeof(symbol_address)); \
     if (!g.member) { errno = ENOSYS; goto bad; } \
+    soc_trace_log("XRT_SYMBOL_OK", "symbol=%s", #symbol); \
 } while (0)
     LOAD(open, xclOpen); LOAD(close, xclClose);
     LOAD(alloc, xclAllocBO); LOAD(free, xclFreeBO); LOAD(map, xclMapBO);
     LOAD(properties, xclGetBOProperties); LOAD(sync, xclSyncBO);
 #undef LOAD
+    stage = "xclOpen_device_0";
+    soc_trace_log("XRT_INIT_STEP", "step=%s", stage);
+    errno = 0;
     g.device = g.open(0, NULL, 0);
+    if (!g.device) soc_trace_log("XRT_OPEN_FAILED", "xrt_errno=%d", errno);
     if (!g.device) { errno = ENODEV; goto bad; }
-    g.uio = open(setting("SOC_GEMV_UIO_DEVICE", "/dev/uio4"), O_RDWR | O_SYNC | O_CLOEXEC);
-    if (g.uio < 0 || flock(g.uio, LOCK_EX | LOCK_NB)) goto bad;
+    soc_trace_log("XRT_DEVICE_OK", "device_index=0");
+    stage = "open_uio_device";
+    soc_trace_log("XRT_INIT_STEP", "step=%s path=%s", stage, device);
+    g.uio = open(device, O_RDWR | O_SYNC | O_CLOEXEC);
+    if (g.uio < 0) goto bad;
+    stage = "flock_uio_device";
+    if (flock(g.uio, LOCK_EX | LOCK_NB)) goto bad;
+    stage = "mmap_uio_registers";
+    soc_trace_log("XRT_INIT_STEP", "step=%s bytes=%u", stage, SOC_GEMV_REG_BYTES);
     g.register_mapping = mmap(NULL, SOC_GEMV_REG_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, g.uio, 0);
     if (g.register_mapping == MAP_FAILED) { g.register_mapping = NULL; goto bad; }
     g.registers = g.register_mapping;
+    stage = "check_initial_control_register";
+    soc_trace_log("UIO_MMAP_OK", "cpu_address=%p next=read_control", g.register_mapping);
     uint32_t ctrl = read32(NULL, SOC_GEMV_REG_CTRL);
+    soc_trace_log("UIO_INITIAL_CONTROL", "ctrl=0x%08x idle=%u done=%u start=%u", ctrl,
+                  !!(ctrl & SOC_GEMV_IDLE), !!(ctrl & SOC_GEMV_DONE), !!(ctrl & SOC_GEMV_START));
     if (!(ctrl & SOC_GEMV_IDLE) || (ctrl & (SOC_GEMV_START | SOC_GEMV_AUTO_RESTART))) {
         errno = EBUSY; goto bad;
     }
     g.hal = (soc_gemv_hal){{NULL, read32, write32, now_ns, barrier, barrier}, 0};
+    stage = "clear_dma_marker";
     if (marker('0')) goto bad;
     g.ready = 1;
+    soc_trace_log("XRT_INIT_OK", "uio=%s register_access=OK xrt_device_open=1 FPGA_job_not_started=1", device);
     fprintf(stderr, "soc_gemv XRT: UIO=%s, bank=0, no software allocation cap\n",
             setting("SOC_GEMV_UIO_DEVICE", "/dev/uio4"));
     return 0;
 bad: {
     int saved = errno;
+    soc_trace_fail("XRT_INIT_ERROR", saved, "stage=%s uio=%s sysfs=%s lock=%s library=%s", stage, device, sysfs, lock_path, library);
     shutdown_backend(); errno = saved; return -1;
 }}
 static int alloc_backend(size_t bytes, void **cpu, uint64_t *device, void **handle) {
@@ -309,18 +381,23 @@ static int sync_to_device_backend(void *handle, size_t bytes) {
 }
 static int run_job(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, float *y,
                    uint32_t columns) {
+    soc_trace_log("XRT_JOB_ENTER", "ready=%d M=%u blocks=%u N=%u", g.ready, m ? m->rows : 0, m ? m->nb : 0, columns);
     if (!g.ready || !m || !x || !y || !m->rows || m->rows > SOC_GEMV_MAX_ROWS ||
         !m->nb || m->nb > SOC_GEMV_MAX_NB || !columns || columns > SOC_GEMV_MAX_N)
-        return fail(EINVAL);
+        return soc_trace_fail("XRT_JOB_SHAPE_ERROR", EINVAL, "ready=%d M=%u max_M=%u blocks=%u max_blocks=%u N=%u max_N=%u x=%p y=%p",
+                              g.ready, m ? m->rows : 0, SOC_GEMV_MAX_ROWS, m ? m->nb : 0, SOC_GEMV_MAX_NB, columns, SOC_GEMV_MAX_N, x, (void *)y);
     size_t qb = (size_t)m->rows * m->nb * SOC_WEIGHT_QUANT_BYTES;
     size_t sb = (size_t)m->rows * m->nb * 2;
     size_t xb = (size_t)columns * m->nb * 34;
     size_t yb = (size_t)columns * m->rows * sizeof(float);
     buffer *w = lookup(m->quants, q, qb), *scales = lookup(m->scales, s, sb);
-    if (!w || !scales) return fail(EINVAL);
+    if (!w || !scales) return soc_trace_fail("XRT_WEIGHT_LOOKUP_ERROR", EINVAL, "quants_found=%d scales_found=%d q=0x%llx s=0x%llx", !!w, !!scales,
+                                           (unsigned long long)q, (unsigned long long)s);
+    soc_trace_log("XRT_WORK_BUFFERS", "activation_bytes=%zu output_bytes=%zu", xb, yb);
     if (ensure_work_buffers(xb, yb)) return -1;
     uint64_t tick = profile_start();
     memcpy(g.x->cpu, x, xb);
+    soc_trace_log("ACTIVATION_COPY_DONE", "bytes=%zu bo=%u", xb, g.x->bo);
     profile_end(PROFILE_X_COPY, tick);
     tick = profile_start();
     int sync_rc = synchronize(g.x, XCL_BO_SYNC_BO_TO_DEVICE, xb);
@@ -331,15 +408,19 @@ static int run_job(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, 
     int marker_rc = marker('1');
     profile_end(PROFILE_OWNERSHIP, tick);
     if (marker_rc) return -1;
-    uint32_t status;
+    uint32_t status = UINT32_MAX;
+    soc_trace_log("HAL_SUBMIT", "mode=%s", columns == 1 ? "GEMV" : "GEMM");
     tick = profile_start();
     int rc = soc_gemv_hal_run(&g.hal, &job, g.timeout, &status);
     int saved = errno;
+    soc_trace_log("HAL_RETURN", "rc=%d errno=%d kernel_status=%u poisoned=%d", rc, rc ? saved : 0, status, g.hal.poisoned);
     profile_end(PROFILE_HAL, tick);
     if (g.hal.poisoned) quarantine();
     tick = profile_start();
     uint32_t ctrl = read32(NULL, SOC_GEMV_REG_CTRL);
+    soc_trace_log("XRT_POST_CONTROL", "ctrl=0x%08x", ctrl);
     if (!(ctrl & SOC_GEMV_IDLE) || (ctrl & (SOC_GEMV_START | SOC_GEMV_AUTO_RESTART))) {
+        soc_trace_fail("XRT_POST_CONTROL_ERROR", EBUSY, "ctrl=0x%08x", ctrl);
         g.hal.poisoned = 1; quarantine();
     }
     if (marker('0')) { g.hal.poisoned = 1; quarantine(); }
@@ -351,6 +432,7 @@ static int run_job(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, 
     if (sync_rc) return -1;
     tick = profile_start();
     memcpy(y, g.y->cpu, yb);
+    soc_trace_log("OUTPUT_COPY_DONE", "bytes=%zu outputs=%zu result_in_ggml_memory=1", yb, yb / sizeof(float));
     profile_end(PROFILE_Y_COPY, tick);
     return 0;
 }
