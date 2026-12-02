@@ -29,6 +29,14 @@ The grader may display only an excerpt of its captured server log. This
 diagnostic submission includes logging overhead; the previous performance
 benchmark explicitly disabled tracing.
 
+The XRT backend now discovers the UIO map at `0xa0000000` instead of assuming
+`uio4`. Grader run 274 aborted before FPGA submission because the hardcoded
+UIO4 sysfs path was absent. The next run should print
+`event=UIO_SELECTED mode=auto uio=/dev/uioN ...`, followed by XRT initialization
+and submission/completion events if those stages succeed. Explicit UIO
+overrides still take precedence; leave them unset on the grader. This source
+fix requires rebuilt executables, not a new bitstream or model.
+
 The HLS source and register interface are unchanged. Fresh F150 HLS/RTL
 co-simulation passed with compute II=1. The user reported a successful fresh
 Vivado build with period 6.666 ns, WNS +1.027 ns and WHS +0.010 ns.

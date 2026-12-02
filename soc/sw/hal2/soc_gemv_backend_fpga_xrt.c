@@ -5,6 +5,7 @@
 #define _FILE_OFFSET_BITS 64
 #include "soc_gemv_backend.h"
 #include "soc_gemv_hal.h"
+#include "soc_gemv_uio.h"
 #include "soc_trace.h"
 #include <xrt.h>
 #include <dlfcn.h>
@@ -67,20 +68,6 @@ static int number(const char *value, uint64_t *result) {
     while (*end == ' ' || *end == '\n' || *end == '\t') ++end;
     if (*end) return fail(EINVAL);
     *result = n;
-    return 0;
-}
-static int attribute(const char *directory, const char *name, uint64_t *result) {
-    char path[512], value[128];
-    int n = snprintf(path, sizeof(path), "%s/%s", directory, name);
-    if (n < 0 || (size_t)n >= sizeof(path)) return fail(ENAMETOOLONG);
-    FILE *file = fopen(path, "r");
-    if (!file) return soc_trace_fail("UIO_ATTRIBUTE_OPEN_ERROR", errno, "path=%s", path);
-    int ok = fgets(value, sizeof(value), file) != NULL;
-    int saved = errno;
-    fclose(file);
-    if (!ok) return soc_trace_fail("UIO_ATTRIBUTE_READ_ERROR", saved ? saved : EIO, "path=%s", path);
-    if (number(value, result)) return soc_trace_fail("UIO_ATTRIBUTE_PARSE_ERROR", errno, "path=%s", path);
-    soc_trace_log("UIO_ATTRIBUTE", "path=%s value=0x%llx", path, (unsigned long long)*result);
     return 0;
 }
 static void barrier(void *unused) {
@@ -270,20 +257,18 @@ static int init_backend(void) {
 #endif
     if (g.ready) return 0;
     g.profile = strcmp(setting("SOC_GEMV_PROFILE", "0"), "0") != 0;
-    uint64_t base, size, offset, timeout;
-    const char *sysfs = setting("SOC_GEMV_UIO_SYSFS", "/sys/class/uio/uio4/maps/map0");
+    uint64_t timeout;
+    soc_gemv_uio uio = {{0}, {0}};
+    const char *sysfs = uio.map;
     const char *lock_path = setting("SOC_GEMV_LOCK_FILE", "/run/soc-gemv-a0000000.lock");
     const char *library = setting("SOC_GEMV_XRT_LIBRARY", "libxrt_core.so");
-    const char *device = setting("SOC_GEMV_UIO_DEVICE", "/dev/uio4");
-    const char *stage = "read_uio_sysfs";
+    const char *device = uio.device;
+    const char *stage = "resolve_uio";
+    soc_trace_log("UIO_CONFIG", "device_override=%s sysfs_override=%s", setting("SOC_GEMV_UIO_DEVICE", "unset"), setting("SOC_GEMV_UIO_SYSFS", "unset"));
+    if (soc_gemv_uio_resolve("/sys/class/uio", "/dev", getenv("SOC_GEMV_UIO_DEVICE"),
+                             getenv("SOC_GEMV_UIO_SYSFS"), 0xa0000000ull, SOC_GEMV_REG_BYTES, &uio)) goto bad;
     soc_trace_log("XRT_CONFIG", "uio=%s sysfs=%s lock=%s library=%s timeout_ms=%s",
                   device, sysfs, lock_path, library, setting("SOC_GEMV_TIMEOUT_MS", "10000"));
-    if (attribute(sysfs, "addr", &base) || attribute(sysfs, "size", &size) || attribute(sysfs, "offset", &offset)) goto bad;
-    if (base != 0xa0000000ull || size < SOC_GEMV_REG_BYTES || offset) {
-        soc_trace_fail("UIO_MAPPING_ERROR", EINVAL, "base=0x%llx size=0x%llx offset=0x%llx expected_base=0xa0000000 min_size=0x%x offset_required=0",
-                       (unsigned long long)base, (unsigned long long)size, (unsigned long long)offset, SOC_GEMV_REG_BYTES);
-        goto bad;
-    }
     stage = "parse_timeout";
     if (number(setting("SOC_GEMV_TIMEOUT_MS", "10000"), &timeout) || !timeout || timeout > 600000) {
         soc_trace_fail("XRT_TIMEOUT_CONFIG_ERROR", EINVAL, "value=%s allowed_ms=1..600000", setting("SOC_GEMV_TIMEOUT_MS", "10000"));
@@ -354,7 +339,7 @@ static int init_backend(void) {
     g.ready = 1;
     soc_trace_log("XRT_INIT_OK", "uio=%s register_access=OK xrt_device_open=1 FPGA_job_not_started=1", device);
     soc_trace_printf("soc_gemv XRT: UIO=%s, bank=0, no software allocation cap\n",
-            setting("SOC_GEMV_UIO_DEVICE", "/dev/uio4"));
+            device);
     return 0;
 bad: {
     int saved = errno;
