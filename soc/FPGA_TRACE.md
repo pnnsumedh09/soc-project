@@ -25,28 +25,13 @@ llama.cpp logging is unchanged. Separate stdout and stderr when checking this;
 merging them with `2>&1` cannot establish which stream received a diagnostic.
 Rebuild llama-cli/llama-server to use it. The hardware and register map are unchanged.
 
-The XRT backend discovers its control interface by scanning
-`/sys/class/uio/uio*/maps/map0`. It requires a unique map at `0xa0000000`,
-size at least `0x10000`, and offset zero, then opens the corresponding
-`/dev/uioN`. UIO numbering can differ between boards. Names such as `fabric`
-are not used as a substitute for address validation. No runtime setting is
-needed for the grader. This fixes the run-274 failure reading the absent
-`/sys/class/uio/uio4/maps/map0/addr` before any FPGA submission.
-
-`SOC_GEMV_UIO_DEVICE` and `SOC_GEMV_UIO_SYSFS` remain explicit overrides.
-With only one set, the other path is derived from its `uioN` identifier;
-nonstandard aliases require both paths. Explicit overrides are validated and
-do not silently fall back to discovery. Clear old overrides to test discovery.
-When no matching UIO binding exists, the XRT backend opens `/dev/mem` and
-maps the 64 KiB control window at physical address `0xa0000000`. This removes
-the grader's device-tree dependency for control registers. The existing lock
-file serializes jobs in either mode. Explicit UIO overrides and ambiguous
-matches remain hard errors. Direct mapping still requires `/dev/mem` access
-and a correctly programmed FPGA; it does not load an overlay. The legacy
-u-dma-buf adapter is unchanged.
-Set `SOC_GEMV_CONTROL_MODE=devmem` on the board to test direct mapping even
-when UIO is present. The default is `auto`; UIO overrides cannot be combined
-with forced direct mapping.
+The XRT backend opens `/dev/mem` and maps the 64 KiB accelerator control
+window at physical address `0xa0000000` directly. It does not scan UIO or
+require a device-tree binding for the accelerator. This addresses the grader's
+missing UIO device after the earlier hardcoded `uio4` failure. The existing
+`/run/soc-gemv-a0000000.lock` serializes jobs. Direct mapping requires access
+to `/dev/mem` and a correctly programmed FPGA; it does not load the bitstream.
+The separate legacy u-dma-buf adapter retains its own UIO interface.
 
 Each line starts with `[soc-fpga] pid=... call=... time=... event=...`.
 `call` identifies one logical GGML matmul execution, logged once by worker 0.
@@ -66,8 +51,7 @@ FPGA work. These events describe operation dispatch and hardware handshakes.
 | Same file, weight cache | `CACHE_MISS`, `CACHE_HIT`, `CACHE_STALE`, `CACHE_ERROR`, `CACHE_FULL`, `WEIGHT_REPACK_BEGIN`, `WEIGHT_SYNC_BEGIN`, `WEIGHT_READY`, and repack/sync errors. |
 | Same file, job dispatch | `SOC_ENTRY`, `ENGINE_LOCK_WAIT`, `ENGINE_LOCK_ACQUIRED`, `BACKEND_SUBMIT`, `BACKEND_SUCCESS`, `BACKEND_RUN_ERROR`, `CPU_FALLBACK`, `CPU_FALLBACK_DONE`, `SOC_RETURN`. |
 | Same file, optional verification | `CPU_VERIFY_BEGIN`, `CPU_VERIFY_DONE`, `VERIFY_ERROR`. CPU reference verification retains the hardware result and is reported separately from fallback. |
-| `soc/sw/hal2/soc_gemv_uio.c`, control-interface selection | `UIO_DISCOVERY_BEGIN`, `UIO_CANDIDATE`, `UIO_CANDIDATE_SKIP`, `UIO_SELECTED`. Errors distinguish missing/ambiguous devices, invalid maps, unreadable attributes, and conflicting overrides. |
-| `soc/sw/hal2/soc_gemv_backend_fpga_xrt.c`, initialization | `UIO_CONFIG`, `XRT_CONFIG`, `XRT_INIT_STEP`, `XRT_LOCK_OK`, `DMA_PREVIOUS_MARKER`, `XRT_SYMBOL_OK`, `XRT_DEVICE_OK`, `UIO_MMAP_OK`, `UIO_INITIAL_CONTROL`, `XRT_INIT_OK`, `XRT_INIT_ERROR`. Errors include stage, path and errno. |
+| `soc/sw/hal2/soc_gemv_backend_fpga_xrt.c`, initialization | `XRT_CONFIG`, `XRT_INIT_STEP`, `XRT_LOCK_OK`, `DMA_PREVIOUS_MARKER`, `XRT_SYMBOL_OK`, `XRT_DEVICE_OK`, `CONTROL_MMAP_OK`, `CONTROL_INITIAL`, `XRT_INIT_OK`, `XRT_INIT_ERROR`. Errors include stage, path and errno. |
 | Same file, buffers and jobs | `XRT_JOB_ENTER`, `XRT_ALLOC_BEGIN`, `XRT_BO_PROPERTIES`, `XRT_ALLOC_OK`, `XRT_WORK_BUFFERS`, `ACTIVATION_COPY_DONE`, `XRT_SYNC_BEGIN/OK`, `DMA_MARKER`, `HAL_SUBMIT/RETURN`, `XRT_POST_CONTROL`, `OUTPUT_COPY_DONE`. Allocation, mapping, range, sync and ownership failures print dedicated errors. |
 | `soc/sw/hal2/soc_gemv_hal.c` | `HAL_ENTER`, `HW_CONTROL_BEFORE`, `HW_REGISTERS_WRITTEN`, `HW_START_WRITTEN`, `HW_FIRST_POLL`, `HW_DONE_OBSERVED`, `HW_STATUS_OK`. Error events cover invalid arguments, shape/address/overlap, busy hardware, timeout, missing status-valid and nonzero kernel status. |
 
@@ -160,16 +144,12 @@ graph and hook, plus a Q8 CPU operation, using two workers and CPU emulation.
 It also supports runs with offload disabled and tracing disabled.
 `test_trace_hal.c` uses mock registers for success, timeout, invalid status,
 kernel error, shape rejection and register-read counts.
-`test_trace_xrt_init.c` is compiled with `SOC_GEMV_XRT_TEST` and tests initialization
-errors against temporary sysfs/lock paths and a successful direct control map
-against a sparse simulated memory file and fake XRT library.
+`test_trace_xrt_init.c` is compiled with `SOC_GEMV_XRT_TEST` and tests XRT
+startup with a sparse simulated physical memory file and fake XRT library.
 These tests do not execute FPGA hardware.
 `test_trace_stdout.c` also supports an `abort` argument so a test runner can
 capture stdout and stderr separately and verify diagnostics survive SIGABRT.
 
-Run `python3 soc/tests/test_uio_discovery.py` with a native C compiler. It uses
-temporary sysfs trees to test changed UIO numbers, symlinked class entries,
-mapping validation, missing/duplicate matches, and explicit overrides. It also
-tests XRT initialization with a missing library, then with no UIO binding and
-a simulated physical control map. It checks stdout diagnostics and errno.
-It performs no real FPGA computation.
+Run `python3 soc/tests/test_direct_control.py` with a native C compiler. It
+checks direct mapping, an absent memory device and a non-idle control register.
+It checks stdout diagnostics and errno but performs no real FPGA computation.

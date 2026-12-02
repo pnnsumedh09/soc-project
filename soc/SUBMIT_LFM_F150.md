@@ -29,20 +29,13 @@ The grader may display only an excerpt of its captured server log. This
 diagnostic submission includes logging overhead; the previous performance
 benchmark explicitly disabled tracing.
 
-The XRT backend now discovers the UIO map at `0xa0000000` instead of assuming
-`uio4`. Grader run 274 aborted before FPGA submission because the hardcoded
-UIO4 sysfs path was absent. The next run should print
-`event=UIO_SELECTED mode=auto uio=/dev/uioN ...`, followed by XRT initialization
-and submission/completion events if those stages succeed. Explicit UIO
-overrides still take precedence; leave them unset on the grader. This source
-fix requires rebuilt executables, not a new bitstream or model.
-
-The grader also lacks a device-tree binding for the accelerator, so there may
-be no matching UIO device at all. The follow-up backend change maps the
-`0xa0000000` control window through `/dev/mem` when automatic UIO discovery
-finds none. It keeps the same XRT allocator and hardware ABI. On a board with
-the UIO binding, it still uses UIO. This direct-map path has passed a simulated
-control-register test; grader hardware validation is pending.
+Grader run 274 aborted before FPGA submission because the hardcoded UIO4
+sysfs path was absent. The grader also lacks the device-tree binding that
+would register the accelerator as any UIO device. The XRT backend now opens
+`/dev/mem` and maps the `0xa0000000` control window directly, without looking
+for UIO. It keeps the same XRT allocator and hardware ABI. A simulated
+control-register test passed; board and grader validation are pending.
+Rebuild the executables; the bitstream and model do not change.
 
 The HLS source and register interface are unchanged. Fresh F150 HLS/RTL
 co-simulation passed with compute II=1. The user reported a successful fresh
@@ -123,7 +116,6 @@ source /etc/profile.d/xrt_setup.sh
 env -u SOC_GEMV -u SOC_GEMV_BACKEND -u SOC_GEMV_TRACE \
   -u SOC_GEMV_STATS -u SOC_GEMV_BANDWIDTH -u SOC_GEMV_VERIFY \
   -u SOC_GEMV_STRICT -u SOC_GEMV_LOCK_FILE \
-  -u SOC_GEMV_UIO_DEVICE -u SOC_GEMV_UIO_SYSFS \
   python3 /lab1/llama-bench/benchmark.py \
     --llama-server "$PWD/llama-server" \
     --model /lab1/LFM2-350M-Q4_0.gguf \
