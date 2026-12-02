@@ -1,5 +1,4 @@
 #include "gemm.h"
-#include "gemm_math.h"
 #include "dot_q8_0_core.h"
 
 #ifdef SOC_GEMM_HW_HOST
@@ -156,9 +155,8 @@ static void load_shared_quants(
 
 load_shared_quant_tiles:
     for (uint32_t tile = 0; tile < column_tiles; ++tile) {
-        uint8_t row_lane = 0;
-        uint8_t block_in_row = 0;
-        const uint8_t last_block = (uint8_t)(nb - 1);
+        uint32_t row_lane = 0;
+        uint32_t block_in_row = 0;
 #if SOC_GEMM_WEIGHT_BITS == 8
         uint32_t beats = 2 * m * nb;
     load_shared_quant_beats:
@@ -172,11 +170,10 @@ load_shared_quant_tiles:
                 q0_fifo[target].write(value);
             } else {
                 q1_fifo[target].write(value);
-                if (block_in_row == last_block) {
+                ++block_in_row;
+                if (block_in_row == nb) {
                     block_in_row = 0;
                     row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
-                } else {
-                    ++block_in_row;
                 }
             }
         }
@@ -189,13 +186,10 @@ load_shared_quant_tiles:
 #endif
             uint32_t target = row_interleaved ? row_lane : 0u;
             q0_fifo[target].write(w_quants[block]);
-            // Compare the current count, so increment and compare can run
-            // in parallel instead of forming a 32-bit feedback chain.
-            if (block_in_row == last_block) {
+            ++block_in_row;
+            if (block_in_row == nb) {
                 block_in_row = 0;
                 row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
-            } else {
-                ++block_in_row;
             }
         }
 #endif
@@ -218,9 +212,8 @@ static void load_shared_scales(
 
 load_shared_scale_tiles:
     for (uint32_t tile = 0; tile < column_tiles; ++tile) {
-        uint8_t row_lane = 0;
-        uint8_t block_in_row = 0;
-        const uint8_t last_block = (uint8_t)(nb - 1);
+        uint32_t row_lane = 0;
+        uint32_t block_in_row = 0;
         uint32_t blocks = m * nb;
     load_shared_scale_blocks:
         for (uint32_t block = 0; block < blocks; ++block) {
@@ -229,11 +222,10 @@ load_shared_scale_tiles:
 #endif
             uint32_t target = row_interleaved ? row_lane : 0u;
             scale_fifo[target].write(w_scales[block]);
-            if (block_in_row == last_block) {
+            ++block_in_row;
+            if (block_in_row == nb) {
                 block_in_row = 0;
                 row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
-            } else {
-                ++block_in_row;
             }
         }
     }
@@ -317,11 +309,7 @@ static void compute_shared_groups(
                                      SOC_GEMM_HW_N_TILE;
     bool bad_x_scale = false;
     bool bad_w_scale = false;
-    static_assert(SOC_GEMM_HW_MAX_NB <= 256,
-                  "Loader block counters must represent every block index");
-    // Rotate fixed registers as in the validated F150 design. Initialize the
-    // fill values so the first seven shifts never read uninitialized floats.
-    float accum[SOC_GEMM_HW_N_TILE] = {};
+    float accum[SOC_GEMM_HW_N_TILE];
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS ARRAY_PARTITION variable=accum complete
 #endif
@@ -421,7 +409,7 @@ shared_activation_tiles:
 #endif
                 float w_scale = dot_half_to_float(selected_scale_bits);
                 float scale_product = w_scale * x_scales[x_lane][b];
-                float term = block_sum_to_float(sumi) * scale_product;
+                float term = (float)sumi * scale_product;
                 next = prev + term;
             }
 

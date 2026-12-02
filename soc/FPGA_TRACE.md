@@ -1,5 +1,20 @@
 # GEMV/GEMM dispatch and FPGA diagnostics
 
+## Hardware baseline for the diagnostic run
+
+`gemm-q4-f150-fpga-debug` uses the validated flattened F150 kernel and testbench
+from `1ab20844a`. Its HLS/Vivado scripts now default to Q4 and 150 MHz; explicit
+environment settings still override those defaults. The higher-frequency
+experiments are preserved on `gemm-q4-clock-experiments` at `6ee7b6dac`.
+
+The software diagnostics require no new bitstream. Use the matching existing
+`soc/hw/out/gemm_q4_f150_b64_o8.bit` and `.hwh`, and verify the loaded PL0 clock
+is approximately 150 MHz. Rebuild the diagnostic `llama-cli`/`llama-server`
+from this branch. The older executables committed under `deploy/` predate the
+diagnostics; use the new `build-ultra96-q4-debug/bin/` outputs for this test.
+
+## Trace events
+
 This diagnostic source revision enables verbose stderr tracing by default.
 `SOC_GEMV_TRACE=0` disables progress messages; errors and the bandwidth summary still print. Logging and
 flushing affect timing, so disable tracing for performance measurements.
