@@ -13,6 +13,17 @@ continue changing after a design has been validated.
 
 ## Development checkpoints
 
+### Q4_0 flattened shared engine, 250 MHz experiment
+
+- Branch: `gemm-q4-f250-ii1`.
+- Software base: `d911d201c`, retaining the LFM submission's UIO discovery and stdout diagnostics.
+- Hardware candidate: restored from `6ee7b6dac` on `gemm-q4-clock-experiments`.
+- Keeps one shared compute engine and the rotating eight-context accumulator.
+  Uses shorter loader counters and a separately pipelined exact block-sum conversion.
+- Target: 250 MHz with compute II=1. HLS/RTL, routed timing, and board validation
+  are pending. The inherited deployment artifacts still belong to F150.
+- Build and validation sequence: [F250_EXPERIMENT.md](soc/hw/gemm/F250_EXPERIMENT.md).
+
 ### Q4_0 split-datapath area baseline
 
 - Branch: `gemm-compiletime-quant`
