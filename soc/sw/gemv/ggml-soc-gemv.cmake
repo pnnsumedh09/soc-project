@@ -16,7 +16,7 @@ if (NOT GGML_SOC_GEMM_WEIGHT_BITS MATCHES "^(4|8)$")
     message(FATAL_ERROR "GGML_SOC_GEMM_WEIGHT_BITS must be 4 or 8")
 endif()
 
-option(GGML_SOC_GEMV_FPGA "Build optional Linux UIO/u-dma-buf GEMV backend" OFF)
+option(GGML_SOC_GEMV_FPGA "Build optional Linux FPGA GEMV backend" OFF)
 option(GGML_SOC_GEMV_XRT "Use PYNQ/XRT buffers instead of u-dma-buf" OFF)
 if (GGML_SOC_GEMV_XRT AND NOT GGML_SOC_GEMV_FPGA)
     message(FATAL_ERROR "GGML_SOC_GEMV_XRT requires GGML_SOC_GEMV_FPGA=ON")
@@ -40,8 +40,7 @@ if (GGML_SOC_GEMV_FPGA)
             message(FATAL_ERROR "Set SOC_GEMV_XRT_INCLUDE_DIR to the board XRT headers")
         endif()
         list(APPEND SOC_GEMV_SOURCES
-            "${SOC_SW_DIR}/hal2/soc_gemv_backend_fpga_xrt.c"
-            "${SOC_SW_DIR}/hal2/soc_gemv_uio.c")
+            "${SOC_SW_DIR}/hal2/soc_gemv_backend_fpga_xrt.c")
         target_include_directories(${GGML_CPU_NAME} PRIVATE "${SOC_GEMV_XRT_INCLUDE_DIR}")
         target_link_libraries(${GGML_CPU_NAME} PRIVATE ${CMAKE_DL_LIBS})
     else()

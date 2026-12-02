@@ -8,7 +8,13 @@
 int main(int argc, char **argv) {
     assert(argc == 2);
     int expected = atoi(argv[1]);
-    assert(soc_gemv_backend_fpga.init() == -1);
-    assert(errno == expected);
-    puts("trace XRT init PASS: failure preserved errno");
+    if (expected == 0) {
+        assert(soc_gemv_backend_fpga.init() == 0);
+        soc_gemv_backend_fpga.shutdown();
+        puts("trace XRT init PASS: control registers mapped");
+    } else {
+        assert(soc_gemv_backend_fpga.init() == -1);
+        assert(errno == expected);
+        puts("trace XRT init PASS: failure preserved errno");
+    }
 }
