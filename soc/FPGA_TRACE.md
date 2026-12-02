@@ -44,6 +44,9 @@ file serializes jobs in either mode. Explicit UIO overrides and ambiguous
 matches remain hard errors. Direct mapping still requires `/dev/mem` access
 and a correctly programmed FPGA; it does not load an overlay. The legacy
 u-dma-buf adapter is unchanged.
+Set `SOC_GEMV_CONTROL_MODE=devmem` on the board to test direct mapping even
+when UIO is present. The default is `auto`; UIO overrides cannot be combined
+with forced direct mapping.
 
 Each line starts with `[soc-fpga] pid=... call=... time=... event=...`.
 `call` identifies one logical GGML matmul execution, logged once by worker 0.

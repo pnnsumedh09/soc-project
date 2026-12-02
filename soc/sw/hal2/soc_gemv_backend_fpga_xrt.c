@@ -264,7 +264,8 @@ static int init_backend(void) {
     const char *library = setting("SOC_GEMV_XRT_LIBRARY", "libxrt_core.so");
     const char *device = uio.device;
     int direct_control = 0;
-    const char *stage = "resolve_uio";
+    const char *stage = "select_control";
+    const char *control_mode = setting("SOC_GEMV_CONTROL_MODE", "auto");
 #ifdef SOC_GEMV_XRT_TEST
     const char *uio_class = setting("SOC_GEMV_TEST_UIO_CLASS", "/sys/class/uio");
     const char *memory_device = setting("SOC_GEMV_TEST_DEVMEM", "/dev/mem");
@@ -272,9 +273,24 @@ static int init_backend(void) {
     const char *uio_class = "/sys/class/uio";
     const char *memory_device = "/dev/mem";
 #endif
-    soc_trace_log("UIO_CONFIG", "device_override=%s sysfs_override=%s", setting("SOC_GEMV_UIO_DEVICE", "unset"), setting("SOC_GEMV_UIO_SYSFS", "unset"));
-    if (soc_gemv_uio_resolve(uio_class, "/dev", getenv("SOC_GEMV_UIO_DEVICE"),
-                             getenv("SOC_GEMV_UIO_SYSFS"), 0xa0000000ull, SOC_GEMV_REG_BYTES, &uio)) {
+    soc_trace_log("UIO_CONFIG", "mode=%s device_override=%s sysfs_override=%s", control_mode,
+                  setting("SOC_GEMV_UIO_DEVICE", "unset"), setting("SOC_GEMV_UIO_SYSFS", "unset"));
+    if (strcmp(control_mode, "devmem") == 0) {
+        if ((getenv("SOC_GEMV_UIO_DEVICE") && *getenv("SOC_GEMV_UIO_DEVICE")) ||
+            (getenv("SOC_GEMV_UIO_SYSFS") && *getenv("SOC_GEMV_UIO_SYSFS"))) {
+            soc_trace_fail("CONTROL_CONFIG_ERROR", EINVAL, "mode=devmem conflicts_with_UIO_override=1");
+            goto bad;
+        }
+        direct_control = 1;
+        device = memory_device;
+        sysfs = "none";
+        soc_trace_log("CONTROL_FORCED", "mode=devmem device=%s phys=0xa0000000", device);
+    } else if (strcmp(control_mode, "auto") != 0) {
+        soc_trace_fail("CONTROL_CONFIG_ERROR", EINVAL, "mode=%s allowed=auto,devmem", control_mode);
+        goto bad;
+    } else if (soc_gemv_uio_resolve(uio_class, "/dev", getenv("SOC_GEMV_UIO_DEVICE"),
+                                    getenv("SOC_GEMV_UIO_SYSFS"), 0xa0000000ull, SOC_GEMV_REG_BYTES, &uio)) {
+        stage = "resolve_uio";
         int discovery_error = errno;
         // An unregistered accelerator has no UIO device on the grader board.
         // Explicit overrides and ambiguous/invalid mappings remain hard errors.

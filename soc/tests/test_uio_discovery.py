@@ -148,8 +148,17 @@ with tempfile.TemporaryDirectory(prefix="soc-uio-test-") as tmp:
     assert "event=XRT_INIT_OK control=" in output, output
     print("PASS: no UIO binding falls back to physical control mapping")
 
+    env["SOC_GEMV_CONTROL_MODE"] = "devmem"
+    env["SOC_GEMV_TEST_UIO_CLASS"] = str(sysfs)
+    output = execute([xrt_probe, 0], env)
+    assert "event=CONTROL_FORCED mode=devmem " in output, output
+    assert "event=CONTROL_MMAP_OK mode=devmem " in output, output
+    print("PASS: direct mapping can be forced on a board with UIO")
+    env.pop("SOC_GEMV_CONTROL_MODE")
+    env["SOC_GEMV_TEST_UIO_CLASS"] = str(empty_class)
+
     env["SOC_GEMV_TEST_DEVMEM"] = str(tmp / "missing-devmem")
     output = execute([xrt_probe, errno.ENOENT], env)
     assert "stage=open_devmem" in output, output
     print("PASS: missing /dev/mem reports the precise initialization stage")
-    print("UIO discovery: {} resolver cases and 4 XRT integration cases passed".format(count[0]))
+    print("UIO discovery: {} resolver cases and 5 XRT integration cases passed".format(count[0]))
