@@ -139,6 +139,42 @@ target_include_directories(${TARGET} PUBLIC .)
 target_link_libraries     (${TARGET} PUBLIC vendor::nlohmann vendor::sheredom)
 target_compile_features   (${TARGET} PUBLIC cxx_std_17)
 
+# Some Linux standard libraries ship C++17 filesystem in a separate archive.
+# The server also uses it directly, so propagate the link dependency.
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    function(llama_link_filesystem target)
+        include(CheckCXXSourceCompiles)
+        set(CMAKE_CXX_STANDARD 17)
+        set(CMAKE_CXX_STANDARD_REQUIRED ON)
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+        set(probe [=[
+            #include <filesystem>
+            int main(int argc, char ** argv) {
+                std::error_code ec;
+                auto p = std::filesystem::read_symlink(argv[0], ec);
+                if (argc > 1) std::filesystem::create_symlink(p, argv[1], ec);
+                return p.has_filename();
+            }
+        ]=])
+        check_cxx_source_compiles("${probe}" LLAMA_FS_LINKS_DIRECTLY)
+        if (LLAMA_FS_LINKS_DIRECTLY)
+            return()
+        endif()
+        foreach(lib IN ITEMS stdc++fs c++fs)
+            string(MAKE_C_IDENTIFIER "${lib}" id)
+            set(CMAKE_REQUIRED_LIBRARIES "${lib}")
+            check_cxx_source_compiles("${probe}" LLAMA_FS_LINKS_WITH_${id})
+            if (LLAMA_FS_LINKS_WITH_${id})
+                target_link_libraries(${target} PUBLIC ${lib})
+                message(STATUS "C++17 filesystem link library: ${lib}")
+                return()
+            endif()
+        endforeach()
+        message(FATAL_ERROR "Cannot link C++17 filesystem with this toolchain (tried default, stdc++fs, c++fs)")
+    endfunction()
+    llama_link_filesystem(${TARGET})
+endif()
+
 if (LLAMA_SUBPROCESS)
     target_compile_definitions(${TARGET} PUBLIC LLAMA_SUBPROCESS)
 endif()
