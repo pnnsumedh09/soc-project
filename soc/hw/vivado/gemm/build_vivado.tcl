@@ -131,10 +131,13 @@ set_property -dict [list \
 
 # The extracted Ultra96-V2 PS preset uses the 1500 MHz IOPLL with a
 # fixed PL0 divider of 15 (100 MHz). In advanced clock mode the requested
-# frequency alone does not update that divider. Select 1500 / 10 for the
-# 150 MHz experiment; the implemented-period check below remains mandatory.
+# frequency alone does not update that divider. Select the matching divider;
+# the implemented-period check below remains mandatory.
 if {$ps_config ne "" && $mhz == 150} {
     set_property CONFIG.PSU__CRL_APB__PL0_REF_CTRL__DIVISOR0 {10} $ps
+}
+if {$ps_config ne "" && $mhz == 250} {
+    set_property CONFIG.PSU__CRL_APB__PL0_REF_CTRL__DIVISOR0 {6} $ps
 }
 
 
