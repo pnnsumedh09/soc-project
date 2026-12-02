@@ -24,23 +24,24 @@ set part [setting SOC_GEMM_HW_PART xczu3eg-sbva484-1-i]
 set bits [setting SOC_GEMM_WEIGHT_BITS 8]
 
 if {$stage ni {csim synth cosim export} ||
-    $mhz ni {100 150 200} ||
+    ![string is integer -strict $mhz] || $mhz < 100 || $mhz > 350 ||
     $burst ni {1 4 16 64 256} ||
     $bits ni {4 8} ||
     ![string is integer -strict $outstanding] ||
     $outstanding < 1 || $outstanding > 32 ||
     $part ni {xczu3eg-sbva484-1-e xczu3eg-sbva484-1-i}} {
-    error "Use stage=csim/synth/cosim/export, bits=4/8, MHz=100/150/200, burst=1/4/16/64/256, outstanding=1..32, part=-e/-i"
+    error "Use stage=csim/synth/cosim/export, bits=4/8, MHz=100..350, burst=1/4/16/64/256, outstanding=1..32, part=-e/-i"
 }
 
 set tag "q${bits}_f${mhz}_b${burst}_o${outstanding}"
+source "$here/variant.tcl"
 set work [file normalize "$here/../hls_work/gemm/$tag"]
 file mkdir [file dirname $work]
 cd [file dirname $work]
 
 open_project -reset [file tail $work]
 set_top soc_gemm_hw
-set flags "-std=c++11 -ffp-contract=off -DSOC_GEMM_WEIGHT_BITS=$bits"
+set flags "-std=c++11 -ffp-contract=off -DSOC_GEMM_WEIGHT_BITS=$bits -DSOC_GEMM_LANES=$lanes"
 set design_flags "$flags -I$half_inc"
 add_files "$here/gemm.cpp" -cflags $design_flags
 add_files $half_src -cflags $design_flags
@@ -73,6 +74,7 @@ set_directive_interface -mode m_axi -offset slave -bundle output -depth 128 \
 csim_design
 if {$stage ne "csim"} {
     csynth_design
+    if {$bits == 4} { check_q4 "$work/solution/syn/report" $mhz }
 }
 if {$stage in {cosim export}} {
     cosim_design -rtl verilog -trace_level port

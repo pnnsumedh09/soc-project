@@ -18,10 +18,16 @@ typedef ap_uint<128> soc_gemm_word;
 #error "SOC_GEMM_WEIGHT_BITS must be 4 (Q4_0) or 8 (Q8_0)"
 #endif
 
+// Independent outputs share one adder. Revisit each sum after this
+// many slots, preserving its original block order.
+#ifndef SOC_GEMM_LANES
+#define SOC_GEMM_LANES 8
+#endif
+
 enum {
     SOC_GEMM_HW_MAX_NB = 152,
     SOC_GEMM_HW_MAX_M = 151936,
-    SOC_GEMM_HW_N_TILE = 8,
+    SOC_GEMM_HW_N_TILE = SOC_GEMM_LANES,
     SOC_GEMM_HW_PREFETCH_ROWS = 16,
     // Provisional until the benchmark shape logger gives the real maximum N.
     SOC_GEMM_HW_MAX_N = 4096,

@@ -299,8 +299,14 @@ static void compute_shared_groups(
     soc_gemm_word x_words[SOC_GEMM_HW_N_TILE][2 * SOC_GEMM_HW_MAX_NB];
     float x_scales[SOC_GEMM_HW_N_TILE][SOC_GEMM_HW_MAX_NB];
 #ifndef SOC_GEMM_HW_HOST
+#if SOC_GEMM_LANES == 16
+    // Only one column is read per slot. Bank the two activation beats
+    // separately to avoid a 16-way mux across replicated column memories.
+#pragma HLS ARRAY_PARTITION variable=x_words cyclic factor=2 dim=2
+#else
 #pragma HLS ARRAY_PARTITION variable=x_words complete dim=1
 #pragma HLS ARRAY_PARTITION variable=x_scales complete dim=1
+#endif
 #endif
 
     const bool row_interleaved = n == 1;
@@ -309,7 +315,7 @@ static void compute_shared_groups(
                                      SOC_GEMM_HW_N_TILE;
     bool bad_x_scale = false;
     bool bad_w_scale = false;
-    float accum[SOC_GEMM_HW_N_TILE];
+    float accum[SOC_GEMM_HW_N_TILE] = {};
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS ARRAY_PARTITION variable=accum complete
 #endif
@@ -561,7 +567,7 @@ void soc_gemm_hw(const soc_gemm_word *w_quants,
     }
 
     // One DATAFLOW network and one flattened dot-product pipeline serve both
-    // schedules. For N=1 the eight contexts are rows; for N>1 they are columns.
+    // schedules. For N=1 the contexts are rows; for N>1 they are columns.
     run_shared_dataflow(w_quants, w_scales, x_native, y,
                         m, nb, n, status);
 }

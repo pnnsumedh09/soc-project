@@ -17,7 +17,7 @@ if {![string is wideinteger -strict $base] || $base < 0xA0000000 || $base > 0xAF
 }
 set part [setting SOC_GEMM_HW_PART xczu3eg-sbva484-1-i]
 set board_repo [setting SOC_GEMM_BOARD_REPO ""]
-if {$mhz ni {100 150 200} || $burst ni {1 4 16 64 256} || $bits ni {4 8} ||
+if {$mhz ni {100 150 200 250 300} || $burst ni {1 4 16 64 256} || $bits ni {4 8} ||
     ![string is integer -strict $outstanding] || $outstanding < 1 || $outstanding > 32 ||
     ![string is integer -strict $jobs] || $jobs < 1} {
     error "Invalid weight bits, MHz, burst, outstanding request count, or job count"
@@ -26,6 +26,7 @@ if {$stage ni {check bd bitstream} || $part ni {xczu3eg-sbva484-1-e xczu3eg-sbva
     error "Use SOC_GEMM_BUILD_STAGE=check/bd/bitstream and a supported SOC_GEMM_HW_PART (-e or -i)"
 }
 set tag q${bits}_f${mhz}_b${burst}_o${outstanding}
+source "$here/../../gemm/variant.tcl"
 set ip_repo [file normalize "$here/../../hls_work/gemm/$tag/solution/impl/ip"]
 if {$board_repo ne ""} {
     if {![file isdirectory $board_repo]} { error "Missing board repository: $board_repo" }
@@ -53,6 +54,7 @@ if {![regexp {<Part>([^<]+)</Part>} $report_text -> hls_part]} { error "Cannot r
 puts "Exported HLS report target: $hls_part"
 if {![regexp {<TargetClockPeriod>([^<]+)</TargetClockPeriod>} $report_text -> period] ||
     abs($period - 1000.0 / $mhz) > 0.02} { error "HLS clock target does not match requested MHz" }
+if {$bits == 4} { check_q4 [file dirname $report] $mhz }
 set component_stream [open "$ip_repo/component.xml" r]
 set component_text [read $component_stream]
 close $component_stream
@@ -131,12 +133,10 @@ set_property -dict [list \
 
 # The extracted Ultra96-V2 PS preset uses the 1500 MHz IOPLL with a
 # fixed PL0 divider of 15 (100 MHz). In advanced clock mode the requested
-# frequency alone does not update that divider. Select 1500 / 10 for the
-# 150 MHz experiment; the implemented-period check below remains mandatory.
-if {$ps_config ne "" && $mhz == 150} {
-    set_property CONFIG.PSU__CRL_APB__PL0_REF_CTRL__DIVISOR0 {10} $ps
+# frequency alone does not update that divider.
+if {$mhz in {150 250 300}} {
+    set_property CONFIG.PSU__CRL_APB__PL0_REF_CTRL__DIVISOR0 [expr {1500 / $mhz}] $ps
 }
-
 
 create_bd_cell -type ip -vlnv soc.org:hls:soc_gemm_hw:1.0 gemm_0
 create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 control_xbar
@@ -266,6 +266,10 @@ set wrapper [make_wrapper -files $bd -top]
 add_files -norecurse $wrapper
 set_property top soc_gemm_wrapper [current_fileset]
 update_compile_order -fileset sources_1
+if {$bits == 4 && $mhz >= 250} {
+    set_property STEPS.SYNTH_DESIGN.ARGS.RETIMING true [get_runs synth_1]
+    set_property strategy Performance_ExplorePostRoutePhysOpt [get_runs impl_1]
+}
 launch_runs impl_1 -to_step write_bitstream -jobs $jobs
 wait_on_run impl_1
 if {[get_property PROGRESS [get_runs impl_1]] ne "100%"} { error "Implementation failed" }
@@ -276,7 +280,7 @@ if {[llength $pl_clocks] != 1} {
 }
 set actual_period [get_property PERIOD $pl_clocks]
 puts "Implemented PL0 period: $actual_period ns; requested: [expr {1000.0 / $mhz}] ns"
-if {abs($actual_period - 1000.0 / $mhz) > 0.05} {
+if {abs($actual_period - 1000.0 / $mhz) > 0.005} {
     error "Implemented PL0 clock differs from requested MHz; do not deploy this build"
 }
 report_clocks -file "$work/clocks.rpt"
@@ -287,6 +291,12 @@ foreach delay_type {max min} {
     if {[llength $paths] == 0 || [get_property SLACK [lindex $paths 0]] < 0} {
         error "Timing not met ($delay_type); inspect $work/timing_summary.rpt"
     }
+}
+set timing [open "$work/timing_summary.rpt" r]
+set summary [read $timing]
+close $timing
+if {[string first "All user specified timing constraints are met" $summary] < 0} {
+    error "Routed timing summary did not confirm closure"
 }
 set out [file normalize "$here/../../out"]
 file mkdir $out
