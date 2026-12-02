@@ -7,8 +7,9 @@ diagnostics. Hardware candidate restored from `gemm-q4-clock-experiments` at
 
 The immediate target is 250 MHz with compute II=1. The broader objective is
 the highest routed clock retaining II=1, RTL correctness, and acceptable area.
-This candidate has no 250 MHz synthesis, RTL co-simulation, routed timing, or
-board performance result yet. Its script defaults are Q4 and 250 MHz.
+The first 250 MHz synthesis achieved compute II=2, not the required II=1.
+The feedback-bypass revision below awaits HLS measurement. There is no F250
+RTL co-simulation, routed timing, or board result. Script defaults are Q4/250 MHz.
 The F150 branches are unchanged. Inherited `deploy/` and `submission.json`
 still describe F150 artifacts; they are not a packaged F250 submission.
 
@@ -51,6 +52,23 @@ were absent from the supplied filtered critical-path output. This does not
 establish a frequency limit for either stage.
 
 ## Current candidate
+
+Mario measured `f234f9003` at 250 MHz: compute II=2/depth=39,
+converter II=1/depth=3, writer II=1/depth=10, estimated Fmax 280.11 MHz.
+The carried dependence names generated accumulator state `accum_16_out`.
+The compute critical path is FP addition (2.59 ns), bypass mux (0.489 ns),
+and store (0.489 ns). These delays do not establish the FP-adder cycle latency.
+
+The next focused revision moves the inactive/invalid-slot conditional from
+`next = condition ? prev + term : prev` to the term input: valid slots compute
+the same term, other slots use zero, and every slot performs `prev + term`.
+Dot products and activation reads remain guarded. Invalid/inactive slots are
+not emitted as valid, and each new accumulation resets at block zero. This
+attempts to remove the post-add bypass from feedback; II=1 is not guaranteed.
+Native tests include positive/negative zero scales and bitwise output checks.
+Both Q4 and Q8 host suites passed with address/undefined-behavior sanitizers,
+including tail tiles, invalid-scale draining and valid calls after errors.
+Host tests do not verify RTL scheduling or bounded FIFO backpressure.
 
 1. Restore the rotating eight-register accumulator and automatic FP-add binding
    from the working F150 design. Remove the failed indexed-bank dependence

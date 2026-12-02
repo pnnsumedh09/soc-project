@@ -92,7 +92,7 @@ static void put_half(uint8_t *dst, uint16_t value) {
 static void run_shape(uint32_t m, uint32_t nb, uint32_t n, int extreme = 0) {
     const uint32_t weight_type = SOC_GEMM_WEIGHT_BITS;
     static const uint16_t scales[] = {
-        0x0001, 0x0400, 0x3000, 0x3800, 0x3c00, 0x4000, 0xb800
+        0x0000, 0x8000, 0x0001, 0x0400, 0x3000, 0x3800, 0x3c00, 0x4000, 0xb800
     };
     const float canary = -9876.5f;
     size_t blocks = (size_t)m * nb;

@@ -20,8 +20,9 @@ continue changing after a design has been validated.
 - Hardware candidate: restored from `6ee7b6dac` on `gemm-q4-clock-experiments`.
 - Keeps one shared compute engine and the rotating eight-context accumulator.
   Uses shorter loader counters and a separately pipelined exact block-sum conversion.
-- Target: 250 MHz with compute II=1. HLS/RTL, routed timing, and board validation
-  are pending. The inherited deployment artifacts still belong to F150.
+- Target: 250 MHz with compute II=1. First HLS result: II=2, estimated Fmax
+  280.11 MHz (`f234f9003`). Feedback-bypass revision awaits HLS; RTL, routed
+  timing and board validation are pending. Deployment artifacts remain F150.
 - Build and validation sequence: [F250_EXPERIMENT.md](soc/hw/gemm/F250_EXPERIMENT.md).
 
 ### Q4_0 split-datapath area baseline

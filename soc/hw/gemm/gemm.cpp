@@ -406,7 +406,7 @@ shared_activation_tiles:
             // N=1/N>1 schedules. The lane interpretation changes, not the
             // physical multiplier/reduction and FP accumulation pipeline.
             float prev = b == 0 ? 0.0f : accum[0];
-            float next = prev;
+            float term = 0.0f;
             if (active && scale_ok) {
                 uint32_t x_lane = row_interleaved ? 0u : lane;
 #if SOC_GEMM_WEIGHT_BITS == 8
@@ -421,9 +421,12 @@ shared_activation_tiles:
 #endif
                 float w_scale = dot_half_to_float(selected_scale_bits);
                 float scale_product = w_scale * x_scales[x_lane][b];
-                float term = block_sum_to_float(sumi) * scale_product;
-                next = prev + term;
+                term = block_sum_to_float(sumi) * scale_product;
             }
+            // Keep the conditional bypass off the accumulator feedback path.
+            // Inactive/invalid slots add zero and are never emitted as valid;
+            // activation reads remain guarded for uninitialized tail banks.
+            float next = prev + term;
 
             if (b + 1 == nb) {
                 shared_output_packet output;
