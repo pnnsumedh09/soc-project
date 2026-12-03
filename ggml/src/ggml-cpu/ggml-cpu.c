@@ -3210,8 +3210,8 @@ static int ggml_cpu_try_fuse_ops(
             if (up->src[1] != x || !ggml_are_same_shape(a, b) ||
                 !ggml_is_contiguous(a) || !ggml_is_contiguous(b) || !ggml_is_contiguous(x) ||
                 !ggml_is_contiguous(glu) || glu->type != GGML_TYPE_F32 ||
-                !ggml_soc_gemv_eligible(params, a, x, gate) ||
-                !ggml_soc_gemv_eligible(params, b, x, up)) return 0;
+                ggml_soc_gemv_rejection(params, a, x, gate) ||
+                ggml_soc_gemv_rejection(params, b, x, up)) return 0;
 
             const size_t stride = ggml_row_size(GGML_TYPE_Q8_0, x->ne[0]);
             if (!params->wdata || params->wsize < stride*x->ne[1]) return 0;
