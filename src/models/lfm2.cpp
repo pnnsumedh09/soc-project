@@ -235,7 +235,7 @@ llama_model_lfm2::graph<iswa>::graph(const llm_graph_params & params) :
 
         ggml_tensor * ffn_out =
             is_moe_layer ? build_lfm_moe_ffn(ffn_norm_out, il) : build_lfm_dense_ffn(ffn_norm_out, il);
-        cb(ffn_norm_out, "model.layers.{}.ffn_out", il);
+        cb(ffn_out, "ffn_down", il);
 
         cur = ggml_add(ctx0, cur, ffn_out);
 

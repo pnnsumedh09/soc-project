@@ -24,6 +24,8 @@
 #endif
 
 #include "soc_gemv.h"   // ECE382M SoC project: GEMV offload (soc/sw/gemv)
+#include "soc_trace.h"
+#include "soc_layer_profile.h"
 #endif
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
@@ -503,6 +505,9 @@ struct ggml_threadpool {
 
     struct ggml_cgraph * cgraph;
     struct ggml_cplan  * cplan;
+#ifdef GGML_SOC_GEMV
+    struct soc_layer_profile * soc_profile;
+#endif
 
     // synchronization primitives
     atomic_int n_graph;       // updated when there is work to be done (i.e each graph) holds graph and active thread counts.
@@ -1272,25 +1277,26 @@ static void ggml_compute_forward_mul_mat_one_chunk(
 }
 
 #ifdef GGML_SOC_GEMV
-// ECE382M SoC project: decode GEMV (one activation column) against a Q8_0
-// model weight tensor goes to soc_gemv (repacked weights, emul or FPGA).
-// The result depends only on the tensors and a fixed global flag, so every
-// compute thread takes the same branch.
-static bool ggml_soc_gemv_eligible(const struct ggml_compute_params * params,
+// Return the first failed condition, in the original eligibility order.
+static const char * ggml_soc_gemv_rejection(const struct ggml_compute_params * params,
                                    const struct ggml_tensor * src0,
                                    const struct ggml_tensor * src1,
                                    const struct ggml_tensor * dst) {
-    return !params->use_ref &&
-           src0->type == GGML_SOC_GEMM_WEIGHT_TYPE &&
-           src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
-           src1->ne[1] > 0 && src1->ne[1] <= SOC_GEMM_MAX_COLUMNS &&
-           src1->ne[2] == 1 && src1->ne[3] == 1 &&
-           src0->ne[2] == 1 && src0->ne[3] == 1 &&
-           src0->ne[0] % QK8_0 == 0 &&
-           ggml_is_contiguous(dst) &&
-           src0->view_src == NULL && src0->extra == NULL && src0->buffer != NULL &&
-           ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS &&
-           soc_gemv_enabled();
+    if (params->use_ref) return "reference_mode";
+    if (src0->type != GGML_SOC_GEMM_WEIGHT_TYPE) return "weight_type_mismatch";
+    if (src1->type != GGML_TYPE_F32) return "activation_type_not_f32";
+    if (dst->type != GGML_TYPE_F32) return "output_type_not_f32";
+    if (src1->ne[1] <= 0 || src1->ne[1] > SOC_GEMM_MAX_COLUMNS) return "column_limit";
+    if (src1->ne[2] != 1 || src1->ne[3] != 1) return "batched_activations";
+    if (src0->ne[2] != 1 || src0->ne[3] != 1) return "batched_weights";
+    if (src0->ne[0] % QK8_0 != 0) return "k_not_multiple_of_32";
+    if (!ggml_is_contiguous(dst)) return "output_not_contiguous";
+    if (src0->view_src != NULL) return "weight_is_view";
+    if (src0->extra != NULL) return "weight_has_cpu_extra_data";
+    if (src0->buffer == NULL) return "weight_has_no_backend_buffer";
+    if (ggml_backend_buffer_get_usage(src0->buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS) return "buffer_not_marked_weights";
+    if (!soc_gemv_enabled()) return "backend_disabled_or_init_failed";
+    return NULL;
 }
 #endif
 
@@ -1303,12 +1309,18 @@ void ggml_compute_forward_mul_mat(
 
     const int32_t hint = ggml_get_op_params_i32(dst, 1);
     if (hint == GGML_HINT_SRC0_IS_HADAMARD && !params->use_ref) {
+#ifdef GGML_SOC_GEMV
+        if (params->ith == 0) soc_trace_log("CPU_PATH", "reason=hadamard kernel=fwht");
+#endif
         ggml_compute_forward_fwht(params, dst);
         return;
     }
 
     // If tiled is supported, it will execute the full op here and we return
     if (ggml_compute_forward_mul_mat_tiled(params, dst)) {
+#ifdef GGML_SOC_GEMV
+        if (params->ith == 0) soc_trace_log("CPU_PATH", "reason=tiled_cpu_kernel");
+#endif
         return;
     }
 
@@ -1365,6 +1377,9 @@ void ggml_compute_forward_mul_mat(
                                      src1->type,
                                      dst->type))
                     goto UseGgmlGemm1;
+#ifdef GGML_SOC_GEMV
+        if (ith == 0) soc_trace_log("CPU_PATH", "reason=llamafile_before_fpga_hook");
+#endif
         return;
     }
 UseGgmlGemm1:;
@@ -1430,8 +1445,13 @@ UseGgmlGemm1:;
 
 #ifdef GGML_SOC_GEMV
     // src1 is now quantized to Q8_0 blocks in params->wdata (all threads done).
-    if (ggml_soc_gemv_eligible(params, src0, src1, dst)) {
+    const char * soc_rejection = ggml_soc_gemv_rejection(params, src0, src1, dst);
+    if (!soc_rejection) {
         if (ith == 0) {
+            soc_trace_log("HOOK_ACCEPT", "mode=%s weight=%s M=%" PRId64 " K=%" PRId64 " N=%" PRId64,
+                          src1->ne[1] == 1 ? "GEMV" : "GEMM", src0->name,
+                          src0->ne[1], src0->ne[0], src1->ne[1]);
+            soc_trace_log("CPU_ACTIVATION_READY", "format=Q8_0 packing_complete=1 entering=soc_gemm_q%d_0", SOC_GEMM_WEIGHT_BITS);
 #if SOC_GEMM_WEIGHT_BITS == 4
             soc_gemm_q4_0(src0->data, src0->nb[1], src0->ne[1], src0->ne[0],
                           src1->ne[1], params->wdata, (float *) dst->data,
@@ -1441,10 +1461,13 @@ UseGgmlGemm1:;
                           src1->ne[1], params->wdata, (float *) dst->data,
                           (soc_vec_dot_fn) type_traits_cpu[GGML_TYPE_Q8_0].vec_dot);
 #endif
+            soc_trace_log("HOOK_RETURN", "result_available=1 see BACKEND_SUCCESS or CPU_FALLBACK for execution location");
         }
         ggml_barrier(params->threadpool);
         return;
     }
+    if (ith == 0) soc_trace_log("CPU_PATH", "reason=%s weight=%s actual_type=%s expected_type=%s",
+                              soc_rejection, src0->name, ggml_type_name(src0->type), ggml_type_name(GGML_SOC_GEMM_WEIGHT_TYPE));
 #endif
 
 #if GGML_USE_LLAMAFILE
@@ -1466,9 +1489,16 @@ UseGgmlGemm1:;
                                      vec_dot_type,
                                      dst->type))
                     goto UseGgmlGemm2;
+#ifdef GGML_SOC_GEMV
+        if (ith == 0) soc_trace_log("CPU_KERNEL", "kernel=llamafile_after_hook_rejection");
+#endif
         return;
     }
 UseGgmlGemm2:;
+#endif
+
+#ifdef GGML_SOC_GEMV
+    if (ith == 0) soc_trace_log("CPU_KERNEL", "kernel=ggml_vec_dot");
 #endif
 
     // This is the size of the first dimension of the result, so we can iterate that way. (see the ASSERT above, these are the same numbers)
@@ -1813,11 +1843,17 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
     GGML_ASSERT(params);
 
     if (tensor->op == GGML_OP_NONE || ggml_is_empty(tensor)) {
+#ifdef GGML_SOC_GEMV
+        if (params->ith == 0 && soc_trace_id()) soc_trace_log("OP_SKIPPED", "reason=empty_tensor");
+#endif
         return;
     }
 
     // extra_buffer op?
     if (ggml_cpu_extra_compute_forward(params, tensor)) {
+#ifdef GGML_SOC_GEMV
+        if (params->ith == 0 && soc_trace_id()) soc_trace_log("CPU_PATH", "reason=extra_cpu_backend_before_matmul_hook");
+#endif
         return;
     }
 
@@ -1940,6 +1976,9 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             } break;
         case GGML_OP_MUL_MAT_ID:
             {
+#ifdef GGML_SOC_GEMV
+                if (params->ith == 0) soc_trace_log("CPU_PATH", "reason=mul_mat_id_has_no_fpga_hook");
+#endif
                 ggml_compute_forward_mul_mat_id(params, tensor);
             } break;
         case GGML_OP_OUT_PROD:
@@ -3249,14 +3288,45 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             continue;
         }
 
+#ifdef GGML_SOC_GEMV
+        const int soc_profile_node = node_n;
+        uint64_t soc_profile_start = 0;
+        if (state->ith == 0 && tp->soc_profile) {
+            soc_layer_profile_node_begin();
+            soc_profile_start = soc_layer_profile_now_ns();
+        }
+#endif
+
         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
         // Try fused ops, fall back to normal compute
+#ifdef GGML_SOC_GEMV
+        const bool soc_traced = params.ith == 0 && soc_trace_enabled() &&
+                               (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID);
+        if (soc_traced) {
+            soc_trace_begin();
+            soc_trace_build();
+            soc_trace_log("MATMUL_ENTER", "op=%s tensor=%s weight=%s weight_type=%s activation_type=%s mode=%s M=%" PRId64 " K=%" PRId64 " N=%" PRId64 " workers=%d",
+                          ggml_op_name(node->op), node->name, node->src[0]->name,
+                          ggml_type_name(node->src[0]->type), ggml_type_name(node->src[1]->type),
+                          node->src[1]->ne[1] == 1 ? "GEMV" : "GEMM",
+                          node->src[0]->ne[1], node->src[0]->ne[0], node->src[1]->ne[1], params.nth);
+        }
+#endif
         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
         if (n_fused > 0) {
+#ifdef GGML_SOC_GEMV
+            if (soc_traced) soc_trace_log("FUSION_RETURN", "additional_nodes=%d see_SWIGLU_SUCCESS_or_CPU_PATH_for_execution=1", n_fused);
+#endif
             node_n += n_fused;
         } else {
             ggml_compute_forward(&params, node);
         }
+#ifdef GGML_SOC_GEMV
+        if (soc_traced) {
+            soc_trace_log("DISPATCH_RETURN", "worker=0 returned_from_operation=1");
+            soc_trace_end();
+        }
+#endif
 
         if (state->ith == 0 && cplan->abort_callback &&
                 cplan->abort_callback(cplan->abort_callback_data)) {
@@ -3264,9 +3334,20 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             tp->ec    = GGML_STATUS_ABORTED;
         }
 
-        if (node_n + 1 < cgraph->n_nodes) {
+        if (node_n + 1 < cgraph->n_nodes
+#ifdef GGML_SOC_GEMV
+                || tp->soc_profile
+#endif
+           ) {
             ggml_barrier(state->threadpool);
         }
+#ifdef GGML_SOC_GEMV
+        if (state->ith == 0 && tp->soc_profile) {
+            soc_layer_profile_record(tp->soc_profile, soc_profile_node,
+                                     node_n - soc_profile_node,
+                                     soc_layer_profile_now_ns() - soc_profile_start);
+        }
+#endif
     }
 
 #ifdef GGML_USE_OPENMP
@@ -3432,6 +3513,9 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
     {
         threadpool->cgraph           = cgraph;
         threadpool->cplan            = cplan;
+#ifdef GGML_SOC_GEMV
+        threadpool->soc_profile      = NULL;
+#endif
         threadpool->n_graph          = 0;
         threadpool->n_barrier        = 0;
         threadpool->n_barrier_passed = 0;
@@ -3527,6 +3611,10 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
         threadpool->ec               = GGML_STATUS_SUCCESS;
     }
 
+#ifdef GGML_SOC_GEMV
+    threadpool->soc_profile = soc_layer_profile_begin(cgraph);
+#endif
+
 #ifdef GGML_USE_OPENMP
     if (n_threads > 1) {
         #pragma omp parallel num_threads(n_threads)
@@ -3568,6 +3656,11 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
     clear_numa_thread_affinity();
 
     enum ggml_status ret = threadpool->ec;
+
+#ifdef GGML_SOC_GEMV
+    soc_layer_profile_end(threadpool->soc_profile, ret == GGML_STATUS_SUCCESS);
+    threadpool->soc_profile = NULL;
+#endif
 
     if (disposable_threadpool) {
         ggml_threadpool_free(threadpool);

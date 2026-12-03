@@ -2,8 +2,8 @@
  * soc_gemv.h - GEMV offload entry point called from llama.cpp (plan task P2.2)
  *
  * The hook in ggml/src/ggml-cpu/ggml-cpu.c (ggml_compute_forward_mul_mat)
- * calls soc_gemv_q8_0() for every decode matrix-vector product whose weights
- * are a Q8_0 model tensor. This layer:
+ * calls soc_gemm_q4_0() or soc_gemm_q8_0() for eligible model weights.
+ * columns=1 is GEMV; columns>1 is GEMM. This layer:
  *   - keeps a cache of repacked weight matrices, keyed by the weight pointer
  *     (repack happens on first use; the HAL/backend provides the memory),
  *   - sends the work to the selected backend (FPGA by default in an FPGA-enabled build),
@@ -17,8 +17,10 @@
  *   SOC_GEMV_BACKEND=emul override backend (default fpga with FPGA support, else emul)
  *   SOC_GEMV_VERIFY=1     recompute every offloaded GEMV with llama.cpp's vec_dot and
  *                         record the difference (slow; for testing)
- *   SOC_GEMV_STATS=1      print statistics to stderr at exit
+ *   SOC_GEMV_STATS=1      print statistics to stdout at exit
  *   SOC_GEMV_STRICT=1     abort instead of falling back to the CPU on backend errors
+ *   SOC_GEMV_TRACE=0      disable verbose dispatch and FPGA tracing (default: on)
+ *   SOC_GEMV_BANDWIDTH=0  disable estimated per-port payload bandwidth (default: on)
  */
 #ifndef SOC_GEMV_H
 #define SOC_GEMV_H
@@ -40,6 +42,8 @@ typedef void (*soc_vec_dot_fn)(int n, float *s, size_t bs, const void *x, size_t
 int soc_gemv_enabled(void);
 
 #define SOC_GEMM_MAX_COLUMNS 4096
+/* Mirrors SOC_GEMM_HW_N_TILE in the current shared GEMM kernel. */
+#define SOC_GEMM_COLUMN_TILE 8
 
 #ifndef SOC_GEMM_WEIGHT_BITS
 #define SOC_GEMM_WEIGHT_BITS 8

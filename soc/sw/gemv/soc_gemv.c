@@ -6,8 +6,11 @@
 
 #include "soc_gemv.h"
 #include "soc_gemv_backend.h"
+#include "soc_layer_profile.h"
 #include "soc_repack.h"
+#include "soc_trace.h"
 
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -84,8 +87,10 @@ static void init_once(void)
     g_enabled     = env_flag("SOC_GEMV", 1);
     g_fused       = env_flag("SOC_SWIGLU", 0);
     g_verify      = env_flag("SOC_GEMV_VERIFY", 0);
-    g_print_stats = env_flag("SOC_GEMV_STATS", 0);
-    g_strict      = env_flag("SOC_GEMV_STRICT", 0);
+    g_print_stats = env_flag("SOC_GEMV_STATS", 1);
+    g_strict      = env_flag("SOC_GEMV_STRICT", 1);
+    soc_trace_log("CONFIG", "enabled=%d verify=%d stats=%d strict=%d weight_bits=%d",
+                  g_enabled, g_verify, g_print_stats, g_strict, SOC_GEMM_WEIGHT_BITS);
 
     const char *name = getenv("SOC_GEMV_BACKEND");
     if (!name || !*name) {
@@ -103,20 +108,33 @@ static void init_once(void)
         g_be = &soc_gemv_backend_fpga;
 #endif
     } else {
-        fprintf(stderr, "soc_gemv: unknown backend '%s'\n", name);
+        soc_trace_fail("BACKEND_SELECT_ERROR", EINVAL, "requested=%s strict=%d", name, g_strict);
+        soc_trace_printf("soc_gemv: unknown backend '%s'\n", name);
         if (g_strict)
             abort();
         g_enabled = 0;
     }
 
-    if (g_enabled && g_be->init() != 0) {
-        fprintf(stderr, "soc_gemv: backend '%s' init failed\n", g_be->name);
-        if (g_strict)
-            abort();
-        g_enabled = 0;
+    soc_trace_log("BACKEND_SELECTED", "backend=%s enabled=%d", g_be ? g_be->name : "none", g_enabled);
+    if (g_enabled) {
+        soc_trace_log("BACKEND_INIT_BEGIN", "backend=%s", g_be->name);
+        errno = 0;
+        int rc = g_be->init();
+        if (rc != 0) {
+            int saved = errno;
+            soc_trace_fail("BACKEND_INIT_ERROR", saved, "backend=%s backend_rc=%d action=%s",
+                           g_be->name, rc, g_strict ? "abort" : "disable_offload_use_CPU");
+            soc_trace_printf("soc_gemv: backend '%s' init failed: rc=%d errno=%d (%s)\n",
+                    g_be->name, rc, saved, strerror(saved));
+            if (g_strict) abort();
+            g_enabled = 0;
+        } else {
+            soc_trace_log("BACKEND_INIT_OK", "backend=%s jobs_not_started_yet=1", g_be->name);
+        }
     }
+    if (!g_enabled) soc_trace_log("CPU_ONLY", "offload_enabled=0 backend=%s", g_be ? g_be->name : "none");
 
-    fprintf(stderr, "soc_gemv: %s (backend=%s verify=%d stats=%d strict=%d)\n",
+    soc_trace_printf("soc_gemv: %s (backend=%s verify=%d stats=%d strict=%d)\n",
             g_enabled ? "enabled" : "disabled", g_be ? g_be->name : "none",
             g_verify, g_print_stats, g_strict);
 
@@ -189,6 +207,7 @@ static void free_slot(slot_t *s)
 
 static int repack_into(slot_t *s)
 {
+    soc_trace_log("WEIGHT_REPACK_BEGIN", "weight=%p rows=%u blocks=%u", s->w, s->rows, s->nb);
     uint64_t t0 = now_ns();
     int rc = 0;
     if (s->up) {
@@ -205,13 +224,20 @@ static int repack_into(slot_t *s)
     if (rc == 0) {
         size_t qb = soc_q8r_quants_bytes(s->rows, s->nb);
         size_t sb = soc_q8r_scales_bytes(s->rows, s->nb);
+        soc_trace_log("WEIGHT_SYNC_BEGIN", "quant_bytes=%zu scale_bytes=%zu", qb, sb);
         if (g_be->sync_to_device(s->q_handle, qb) != 0 ||
-            g_be->sync_to_device(s->s_handle, sb) != 0)
+            g_be->sync_to_device(s->s_handle, sb) != 0) {
+            soc_trace_fail("WEIGHT_SYNC_ERROR", errno, "weight=%p", s->w);
             rc = -1;
+        }
+    } else {
+        soc_trace_fail("WEIGHT_REPACK_ERROR", errno, "weight=%p repack_rc=%d", s->w, rc);
     }
     if (rc == 0) {
         fingerprint(s->w, s->stride, s->up ? s->rows/2 : s->rows, s->nb, s->head, s->tail);
         if (s->up) fingerprint(s->up, s->stride, s->rows/2, s->nb, s->up_head, s->up_tail);
+        soc_trace_log("WEIGHT_READY", "weight=%p quants=0x%llx scales=0x%llx", s->w,
+                      (unsigned long long)s->q_dev, (unsigned long long)s->s_dev);
     }
     return rc;
 }
@@ -223,13 +249,17 @@ static void fill_slot(slot_t *s)
     size_t qb = soc_q8r_quants_bytes(s->rows, s->nb);
     size_t sb = soc_q8r_scales_bytes(s->rows, s->nb);
     void *qcpu = NULL, *scpu = NULL;
-
-    if (!qb || !sb ||
-        g_be->alloc(qb, &qcpu, &s->q_dev, &s->q_handle) != 0 ||
-        g_be->alloc(sb, &scpu, &s->s_dev, &s->s_handle) != 0 ||
-        soc_q8r_init(&s->mat, s->rows, s->nb, qcpu, qb, scpu, sb) != 0 ||
-        repack_into(s) != 0) {
-        fprintf(stderr, "soc_gemv: could not cache %u x %u matrix at %p (%zu + %zu B); using CPU for it\n",
+    const char *failed = NULL;
+    soc_trace_log("CACHE_MISS", "weight=%p rows=%u blocks=%u quant_bytes=%zu scale_bytes=%zu", s->w, s->rows, s->nb, qb, sb);
+    errno = 0;
+    if (!qb || !sb) failed = "invalid_buffer_sizes";
+    else if (g_be->alloc(qb, &qcpu, &s->q_dev, &s->q_handle) != 0) failed = "allocate_weight_quants";
+    else if (g_be->alloc(sb, &scpu, &s->s_dev, &s->s_handle) != 0) failed = "allocate_weight_scales";
+    else if (soc_q8r_init(&s->mat, s->rows, s->nb, qcpu, qb, scpu, sb) != 0) failed = "initialize_repacked_matrix";
+    else if (repack_into(s) != 0) failed = "repack_or_sync_weights";
+    if (failed) {
+        soc_trace_fail("CACHE_ERROR", errno, "stage=%s weight=%p action=mark_CPU_ONLY", failed, s->w);
+        soc_trace_printf("soc_gemv: could not cache %u x %u matrix at %p (%zu + %zu B); using CPU for it\n",
                 s->rows, s->nb * SOC_QK, s->w, qb, sb);
         if (s->q_handle) { g_be->free(s->q_handle); s->q_handle = NULL; }
         if (s->s_handle) { g_be->free(s->s_handle); s->s_handle = NULL; }
@@ -257,6 +287,7 @@ static slot_t *lookup(const void *w, const void *up, size_t stride, uint32_t row
             return s;
         }
         if (s->up == up && s->w == w && s->stride == stride && s->rows == rows && s->nb == nb) {
+            soc_trace_log("CACHE_HIT", "weight=%p state=%s", w, s->state == SLOT_READY ? "READY" : "CPU_ONLY");
             if (s->state == SLOT_READY) {
                 unsigned char head[SOC_WEIGHT_BLOCK_BYTES], tail[SOC_WEIGHT_BLOCK_BYTES];
                 fingerprint(w, stride, up ? rows/2 : rows, nb, head, tail);
@@ -268,6 +299,7 @@ static slot_t *lookup(const void *w, const void *up, size_t stride, uint32_t row
                 if (stale) {
                     /* Same address, different contents: repack in place. */
                     g_st.stale_repacks++;
+                    soc_trace_log("CACHE_STALE", "weight=%p action=repack", w);
                     if (repack_into(s) != 0)
                         s->state = SLOT_CPU_ONLY;
                 }
@@ -275,6 +307,7 @@ static slot_t *lookup(const void *w, const void *up, size_t stride, uint32_t row
             return s;
         }
     }
+    soc_trace_fail("CACHE_FULL", ENOSPC, "slots=%d weight=%p action=CPU_fallback", CACHE_SLOTS, w);
     return NULL;
 }
 
@@ -288,11 +321,14 @@ static void verify(const void *w, size_t stride, uint32_t rows, uint32_t nb,
     size_t outputs = (size_t)rows * columns;
     if (g_ref_cap < outputs) {
         float *nb_buf = realloc(g_ref_buf, sizeof(float) * outputs);
-        if (!nb_buf)
+        if (!nb_buf) {
+            soc_trace_fail("VERIFY_ERROR", errno, "reason=reference_buffer_allocation outputs=%zu", outputs);
             return;
+        }
         g_ref_buf = nb_buf;
         g_ref_cap = outputs;
     }
+    soc_trace_log("CPU_VERIFY_BEGIN", "reference_recompute=1 hardware_result_retained=1");
     cpu_gemm(w, stride, rows, nb, columns, x, g_ref_buf, ref);
 
     double max_diff = 0.0, max_ref = 0.0;
@@ -306,6 +342,7 @@ static void verify(const void *w, size_t stride, uint32_t rows, uint32_t nb,
             exact++;
     }
     double norm = max_ref > 0 ? max_diff / max_ref : max_diff;
+    soc_trace_log("CPU_VERIFY_DONE", "outputs=%zu max_abs_diff=%.9g max_norm_diff=%.9g", outputs, max_diff, norm);
 
     g_st.verified++;
     g_st.verified_rows += outputs;
@@ -313,7 +350,7 @@ static void verify(const void *w, size_t stride, uint32_t rows, uint32_t nb,
     if (max_diff > g_st.max_abs_diff) g_st.max_abs_diff = max_diff;
     if (norm > g_st.max_norm_diff) {
         if (norm > 1e-3 && g_st.max_norm_diff <= 1e-3)
-            fprintf(stderr, "soc_gemv: WARNING verify: %u x %u x %u GEMM differs by %.3g of max|y|\n",
+            soc_trace_printf("soc_gemv: WARNING verify: %u x %u x %u GEMM differs by %.3g of max|y|\n",
                     rows, nb * SOC_QK, columns, norm);
         g_st.max_norm_diff = norm;
     }
@@ -330,6 +367,10 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
 #endif
                    int64_t columns64, const void *x, float *y, soc_vec_dot_fn ref_vec_dot)
 {
+    int own_trace = soc_trace_enabled() && !soc_trace_id();
+    if (own_trace) soc_trace_begin();
+    soc_trace_log("SOC_ENTRY", "mode=%s M=%lld K=%lld N=%lld", columns64 == 1 ? "GEMV" : "GEMM",
+                  (long long)rows64, (long long)k64, (long long)columns64);
     pthread_once(&g_once, init_once);
 
     int shape_ok = w && x && y && rows64 > 0 && rows64 <= (int64_t)UINT32_MAX &&
@@ -341,24 +382,40 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
     uint32_t columns = shape_ok ? (uint32_t)columns64 : 0;
 
     if (!shape_ok || !g_enabled) {
-        if (shape_ok)
+        if (!shape_ok) soc_trace_fail("SOC_SHAPE_ERROR", EINVAL, "M=%lld K=%lld N=%lld stride=%zu output_not_computed=1",
+                                     (long long)rows64, (long long)k64, (long long)columns64, w_row_stride);
+        if (shape_ok) {
+            soc_trace_log("CPU_FALLBACK", "reason=backend_disabled M=%u K=%u N=%u", rows, nb * SOC_QK, columns);
             cpu_gemm(w, w_row_stride, rows, nb, columns, x, y, ref_vec_dot);
+            soc_trace_log("CPU_FALLBACK_DONE", "result_available=1");
+        }
         pthread_mutex_lock(&g_lock);
         g_st.fallback_calls++;
         pthread_mutex_unlock(&g_lock);
+        if (own_trace) soc_trace_end();
         return;
     }
 
     /* One engine, one request at a time: hold the lock across run(). */
+    soc_trace_log("ENGINE_LOCK_WAIT", "serialized_backend=1");
     pthread_mutex_lock(&g_lock);
+    soc_trace_log("ENGINE_LOCK_ACQUIRED", "serialized_backend=1");
 
     slot_t *s = lookup(w, NULL, w_row_stride, rows, nb);
     int rc = -1;
     if (s && s->state == SLOT_READY) {
+        soc_trace_log("BACKEND_SUBMIT", "backend=%s mode=%s M=%u K=%u N=%u", g_be->name,
+                      columns == 1 ? "GEMV" : "GEMM", rows, nb * SOC_QK, columns);
         uint64_t t0 = now_ns();
+        errno = 0;
         rc = g_be->run(&s->mat, s->q_dev, s->s_dev, x, y, columns);
+        int backend_errno = errno;
         uint64_t dt = now_ns() - t0;
         if (rc == 0) {
+            if (strcmp(g_be->name, "fpga") == 0) soc_layer_profile_mark_fpga();
+            soc_trace_log("BACKEND_SUCCESS", "executed_on=%s outputs=%llu elapsed_ns=%llu",
+                          strcmp(g_be->name, "fpga") == 0 ? "FPGA" : "CPU_EMULATION",
+                          (unsigned long long)rows * columns, (unsigned long long)dt);
             g_st.calls++;
             if (columns == 1)
                 g_st.gemv_calls++;
@@ -368,10 +425,13 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
                 g_st.max_columns = columns;
             g_st.rows += rows;
             g_st.weight_bytes +=
-                (uint64_t)rows * nb * (SOC_WEIGHT_QUANT_BYTES + 2);
+                (uint64_t)rows * nb * (SOC_WEIGHT_QUANT_BYTES + 2) *
+                (((uint64_t)columns + SOC_GEMM_COLUMN_TILE - 1) / SOC_GEMM_COLUMN_TILE);
             g_st.backend_ns += dt;
         } else {
-            fprintf(stderr, "soc_gemv: backend run failed (%d) for %u x %u x %u\n",
+            soc_trace_fail("BACKEND_RUN_ERROR", backend_errno, "backend=%s backend_rc=%d M=%u K=%u N=%u action=%s",
+                           g_be->name, rc, rows, nb * SOC_QK, columns, g_strict ? "abort" : "CPU_fallback");
+            soc_trace_printf("soc_gemv: backend run failed (%d) for %u x %u x %u\n",
                     rc, rows, nb * SOC_QK, columns);
             if (g_strict)
                 abort();
@@ -379,13 +439,17 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
     }
 
     if (rc != 0) {
+        soc_trace_log("CPU_FALLBACK", "reason=%s strict=%d", !s ? "cache_full" : s->state != SLOT_READY ? "cache_CPU_ONLY" : "backend_run_failed", g_strict);
         cpu_gemm(w, w_row_stride, rows, nb, columns, x, y, ref_vec_dot);
+        soc_trace_log("CPU_FALLBACK_DONE", "result_available=1");
         g_st.fallback_calls++;
     } else if (g_verify) {
         verify(w, w_row_stride, rows, nb, columns, x, y, ref_vec_dot);
     }
 
     pthread_mutex_unlock(&g_lock);
+    soc_trace_log("SOC_RETURN", "engine_lock_released=1");
+    if (own_trace) soc_trace_end();
 }
 
 #if SOC_GEMM_WEIGHT_BITS == 4
@@ -402,6 +466,8 @@ int soc_try_swiglu(const void *gate, const void *up, size_t stride, int64_t rows
         stride < (size_t)(k/SOC_QK)*SOC_WEIGHT_BLOCK_BYTES) return 0;
 
     uint32_t nb = (uint32_t)(k/SOC_QK);
+    soc_trace_log("SWIGLU_ENTER", "rows_per_matrix=%lld K=%lld N=%lld gate=%p up=%p",
+                  (long long)rows, (long long)k, (long long)columns, gate, up);
     pthread_mutex_lock(&g_lock);
     slot_t *s = lookup(gate, up, stride, (uint32_t)rows*2, nb);
     // A graph allocator may reuse a dead input buffer for GLU output.
@@ -413,6 +479,9 @@ int soc_try_swiglu(const void *gate, const void *up, size_t stride, int64_t rows
              g_be->run(&s->mat, s->q_dev, s->s_dev, x, result,
                        (uint32_t)columns | SOC_SWIGLU_FLAG) == 0;
     uint64_t elapsed = now_ns() - start;
+    if (ok) soc_trace_log("SWIGLU_HW_DONE", "backend=%s physical_rows=%lld output_rows=%lld elapsed_ns=%llu",
+                          g_be->name, (long long)(2*rows), (long long)rows,
+                          (unsigned long long)elapsed);
 
     if (ok && g_verify) {
         for (int64_t c = 0; c < columns && ok; ++c) {
@@ -437,16 +506,22 @@ int soc_try_swiglu(const void *gate, const void *up, size_t stride, int64_t rows
     }
     if (g_verify) free(result);
     if (ok) {
+        if (strcmp(g_be->name, "fpga") == 0) soc_layer_profile_mark_fpga();
+        soc_trace_log("SWIGLU_SUCCESS", "executed_on=%s outputs=%lld elapsed_ns=%llu",
+                      strcmp(g_be->name, "fpga") == 0 ? "FPGA" : "CPU_EMULATION",
+                      (long long)(columns*rows), (unsigned long long)elapsed);
         g_st.calls++;
         if (columns == 1) { g_st.gemv_calls++; g_st.fused_decode++; }
         else { g_st.gemm_calls++; g_st.fused_prefill++; }
         if (columns > g_st.max_columns) g_st.max_columns = (uint32_t)columns;
         g_st.rows += rows;
-        g_st.weight_bytes += 2*rows*nb*SOC_WEIGHT_BLOCK_BYTES;
+        g_st.weight_bytes += (uint64_t)(2*rows)*nb*(SOC_WEIGHT_QUANT_BYTES + 2);
         g_st.backend_ns += elapsed;
     } else {
         g_st.fallback_calls++;
-        fprintf(stderr, "soc_gemv: fused SwiGLU failed; check overlay and paired cache\n");
+        soc_trace_fail("SWIGLU_ERROR", errno, "backend=%s gate=%p up=%p action=%s",
+                       g_be->name, gate, up, g_strict ? "abort" : "CPU_fallback");
+        soc_trace_printf("soc_gemv: fused SwiGLU failed; check overlay and paired cache\n");
         if (g_strict) abort();
     }
     pthread_mutex_unlock(&g_lock);
@@ -482,7 +557,7 @@ void soc_gemv_print_stats(void)
     soc_gemv_stats s;
     soc_gemv_get_stats(&s);
     double bt = s.backend_ns * 1e-9;
-    fprintf(stderr,
+    soc_trace_printf(
             "soc_gemv stats: backend=%s\n"
             "  offloaded calls   %llu: N=1 %llu, N>1 %llu, max N %u\n"
             "  output rows       %llu, CPU fallbacks %llu\n"
@@ -502,7 +577,7 @@ void soc_gemv_print_stats(void)
             (unsigned long long)s.fused_decode, (unsigned long long)s.fused_prefill,
             (unsigned long long)s.fused_verified);
     if (s.verified)
-        fprintf(stderr,
+        soc_trace_printf(
                 "  verify            %llu GEMVs, %llu rows, bit-exact rows %.2f%%, "
                 "max|diff| %.3g, max diff/max|y| %.3g\n",
                 (unsigned long long)s.verified, (unsigned long long)s.verified_rows,

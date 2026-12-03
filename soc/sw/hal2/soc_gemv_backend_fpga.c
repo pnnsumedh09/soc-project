@@ -8,6 +8,7 @@
 #include "soc_gemv_backend.h"
 #include "soc_gemv_hal.h"
 #include "soc_gemv_arena.h"
+#include "soc_trace.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <float.h>
@@ -105,7 +106,7 @@ static void fpga_shutdown(void) {
 }
 static int fpga_init(void) {
 #if !defined(__linux__) || !defined(__aarch64__) || defined(__AARCH64EB__)
-    fprintf(stderr, "soc_gemv fpga: Linux/AArch64 board required\n");
+    soc_trace_printf("soc_gemv fpga: Linux/AArch64 board required\n");
     return fail(ENOTSUP);
 #endif
     if (g.ready) return 0;
@@ -135,7 +136,7 @@ static int fpga_init(void) {
     ssize_t got = pread(g.lock_fd, &previous, 1, 0);
     if (got < 0) goto bad;
     if (got == 1 && previous != '0') {
-        fprintf(stderr, "soc_gemv fpga: uncleared DMA marker; reset hardware before clearing %s\n",
+        soc_trace_printf("soc_gemv fpga: uncleared DMA marker; reset hardware before clearing %s\n",
                 setting("SOC_GEMV_LOCK_FILE", default_lock));
         errno = EBUSY; goto bad;
     }
