@@ -18,7 +18,7 @@ enum {
     TB_WEIGHTS_DEPTH = 4864,
     TB_SCALES_DEPTH = 2432,
     TB_ACTIVATION_DEPTH = 41344,
-    TB_OUTPUT_DEPTH = 128,
+    TB_OUTPUT_DEPTH = 1122,
 };
 
 static uint32_t random_u32() {
@@ -223,12 +223,40 @@ static void bad_shapes() {
     }
 }
 
+static void bad_scales() {
+    std::vector<soc_gemm_word> w(TB_WEIGHTS_DEPTH, 0);
+    std::vector<uint16_t> s(TB_SCALES_DEPTH, 0x3c00);
+    std::vector<uint8_t> x(TB_ACTIVATION_DEPTH, 0);
+    std::vector<float> y(TB_OUTPUT_DEPTH, 123.0f);
+    for (uint32_t n = 1; n <= 2; ++n) {
+        for (uint32_t row = 0; row < 2; ++row) {
+            s[row] = 0x7c00;
+            uint32_t status = 0;
+            soc_gemm_hw(w.data(), s.data(), x.data(), y.data(), 2, 1, n, status);
+            if (status != SOC_GEMM_HW_BAD_W_SCALE) {
+                std::fprintf(stderr, "FAIL nonfinite weight scale row=%u N=%u\n", row, n);
+                ++failures;
+            }
+            s[row] = 0x3c00;
+        }
+        put_half(x.data() + (n - 1) * 34, 0x7c00);
+        uint32_t status = 0;
+        soc_gemm_hw(w.data(), s.data(), x.data(), y.data(), 2, 1, n, status);
+        if (status != SOC_GEMM_HW_BAD_X_SCALE) {
+            std::fprintf(stderr, "FAIL nonfinite activation scale N=%u\n", n);
+            ++failures;
+        }
+        put_half(x.data() + (n - 1) * 34, 0);
+    }
+}
+
 int main() {
     const uint32_t shapes[][3] = {
         {1, 1, 1}, {3, 1, 2}, {4, 3, 5},
         {7, 28, 3}, {8, 33, 4}, {5, 152, 2},
         {2, 7, 8}, {3, 5, 9}, {2, 2, 17},
-        {9, 5, 1}, {17, 2, 1}, {16, 152, 1}, {33, 37, 1}, {3, 31, 33}
+        {9, 5, 1}, {17, 2, 1}, {16, 152, 1}, {33, 37, 1}, {3, 31, 33},
+        {31, 3, 1}, {32, 76, 1}, {65, 3, 1}, {33, 7, 17}, {3, 3, 16}
     };
     for (unsigned i = 0; i < sizeof(shapes) / sizeof(shapes[0]); ++i) {
         run_shape(shapes[i][0], shapes[i][1], shapes[i][2]);
@@ -240,9 +268,16 @@ int main() {
     run_shape(16, 152, 1, true);
     run_shape(6, 3, 17, true);
     run_shape(4, 2, 32, true);
+    run_shape(30, 3, 1, true);
+    run_shape(32, 3, 1, true);
+    run_shape(66, 3, 1, true);
+    run_shape(34, 3, 8, true);
+    run_shape(34, 3, 16, true);
+    run_shape(34, 3, 33, true);
     run_shape(3, 7, 2); // return to ordinary GEMM
 #endif
     bad_shapes();
+    bad_scales();
     std::printf("Q%u_0 GEMM C-SIM %s; failures=%d\n",
                 SOC_GEMM_WEIGHT_BITS,
                 failures == 0 ? "PASS" : "FAIL", failures);

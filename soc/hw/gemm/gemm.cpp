@@ -3,6 +3,10 @@
 #include <math.h>
 #include "dot_q8_0_core.h"
 
+static_assert(SOC_GEMM_HW_MAX_NB <= 256 &&
+              SOC_GEMM_HW_N_TILE > 0 && SOC_GEMM_HW_ROW_TILE <= 256,
+              "Row and block counters must fit in uint8_t");
+
 #ifdef SOC_GEMM_HW_HOST
 #include <queue>
 namespace hls {
@@ -140,9 +144,9 @@ q4_reduce_4_to_2:
 
 static void load_shared_quants(
                  const soc_gemm_word *w_quants,
-                 hls::stream<soc_gemm_word> q0_fifo[SOC_GEMM_HW_N_TILE],
+                 hls::stream<soc_gemm_word> q0_fifo[SOC_GEMM_HW_ROW_TILE],
 #if SOC_GEMM_WEIGHT_BITS == 8
-                 hls::stream<soc_gemm_word> q1_fifo[SOC_GEMM_HW_N_TILE],
+                 hls::stream<soc_gemm_word> q1_fifo[SOC_GEMM_HW_ROW_TILE],
 #endif
                  uint32_t m,
                  uint32_t nb,
@@ -151,14 +155,15 @@ static void load_shared_quants(
 #pragma HLS INLINE off
 #endif
     const bool row_interleaved = n == 1;
+    const uint8_t last_block = (uint8_t)(nb - 1);
     uint32_t column_tiles =
         row_interleaved ? 1u : (n + SOC_GEMM_HW_N_TILE - 1) /
                                      SOC_GEMM_HW_N_TILE;
 
 load_shared_quant_tiles:
     for (uint32_t tile = 0; tile < column_tiles; ++tile) {
-        uint32_t row_lane = 0;
-        uint32_t block_in_row = 0;
+        uint8_t row_lane = 0;
+        uint8_t block_in_row = 0;
 #if SOC_GEMM_WEIGHT_BITS == 8
         uint32_t beats = 2 * m * nb;
     load_shared_quant_beats:
@@ -166,16 +171,17 @@ load_shared_quant_tiles:
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS PIPELINE II=1
 #endif
-            uint32_t target = row_interleaved ? row_lane : 0u;
+            uint32_t target = row_interleaved ? row_lane : row_lane % SOC_GEMM_PES;
             soc_gemm_word value = w_quants[beat];
             if ((beat & 1u) == 0) {
                 q0_fifo[target].write(value);
             } else {
                 q1_fifo[target].write(value);
-                ++block_in_row;
-                if (block_in_row == nb) {
+                if (block_in_row == last_block) {
                     block_in_row = 0;
-                    row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
+                    row_lane = (row_lane + 1) % SOC_GEMM_HW_ROW_TILE;
+                } else {
+                    ++block_in_row;
                 }
             }
         }
@@ -186,12 +192,13 @@ load_shared_quant_tiles:
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS PIPELINE II=1
 #endif
-            uint32_t target = row_interleaved ? row_lane : 0u;
+            uint32_t target = row_interleaved ? row_lane : row_lane % SOC_GEMM_PES;
             q0_fifo[target].write(w_quants[block]);
-            ++block_in_row;
-            if (block_in_row == nb) {
+            if (block_in_row == last_block) {
                 block_in_row = 0;
-                row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
+                row_lane = (row_lane + 1) % SOC_GEMM_HW_ROW_TILE;
+            } else {
+                ++block_in_row;
             }
         }
 #endif
@@ -200,7 +207,7 @@ load_shared_quant_tiles:
 
 static void load_shared_scales(
                  const uint16_t *w_scales,
-                 hls::stream<uint16_t> scale_fifo[SOC_GEMM_HW_N_TILE],
+                 hls::stream<uint16_t> scale_fifo[SOC_GEMM_HW_ROW_TILE],
                  uint32_t m,
                  uint32_t nb,
                  uint32_t n) {
@@ -208,26 +215,28 @@ static void load_shared_scales(
 #pragma HLS INLINE off
 #endif
     const bool row_interleaved = n == 1;
+    const uint8_t last_block = (uint8_t)(nb - 1);
     uint32_t column_tiles =
         row_interleaved ? 1u : (n + SOC_GEMM_HW_N_TILE - 1) /
                                      SOC_GEMM_HW_N_TILE;
 
 load_shared_scale_tiles:
     for (uint32_t tile = 0; tile < column_tiles; ++tile) {
-        uint32_t row_lane = 0;
-        uint32_t block_in_row = 0;
+        uint8_t row_lane = 0;
+        uint8_t block_in_row = 0;
         uint32_t blocks = m * nb;
     load_shared_scale_blocks:
         for (uint32_t block = 0; block < blocks; ++block) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS PIPELINE II=1
 #endif
-            uint32_t target = row_interleaved ? row_lane : 0u;
+            uint32_t target = row_interleaved ? row_lane : row_lane % SOC_GEMM_PES;
             scale_fifo[target].write(w_scales[block]);
-            ++block_in_row;
-            if (block_in_row == nb) {
+            if (block_in_row == last_block) {
                 block_in_row = 0;
-                row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
+                row_lane = (row_lane + 1) % SOC_GEMM_HW_ROW_TILE;
+            } else {
+                ++block_in_row;
             }
         }
     }
@@ -283,14 +292,18 @@ struct shared_output_packet {
     uint8_t valid;
 };
 
+struct shared_output_group {
+    shared_output_packet pe[SOC_GEMM_PES];
+};
+
 static void compute_shared_groups(
-                 hls::stream<soc_gemm_word> q0_fifo[SOC_GEMM_HW_N_TILE],
+                 hls::stream<soc_gemm_word> q0_fifo[SOC_GEMM_HW_ROW_TILE],
 #if SOC_GEMM_WEIGHT_BITS == 8
-                 hls::stream<soc_gemm_word> q1_fifo[SOC_GEMM_HW_N_TILE],
+                 hls::stream<soc_gemm_word> q1_fifo[SOC_GEMM_HW_ROW_TILE],
 #endif
-                 hls::stream<uint16_t> scale_fifo[SOC_GEMM_HW_N_TILE],
+                 hls::stream<uint16_t> scale_fifo[SOC_GEMM_HW_ROW_TILE],
                  const uint8_t *x_native,
-                 hls::stream<shared_output_packet> &output_fifo,
+                 hls::stream<shared_output_group> &output_fifo,
                  uint32_t m,
                  uint32_t nb,
                  uint32_t n,
@@ -312,14 +325,15 @@ static void compute_shared_groups(
 #endif
 
     const bool row_interleaved = n == 1;
+    const uint8_t last_block = (uint8_t)(nb - 1);
     uint32_t column_tiles =
         row_interleaved ? 1u : (n + SOC_GEMM_HW_N_TILE - 1) /
                                      SOC_GEMM_HW_N_TILE;
     bool bad_x_scale = false;
     bool bad_w_scale = false;
-    float accum[SOC_GEMM_HW_N_TILE] = {};
+    float accum[SOC_GEMM_PES][SOC_GEMM_HW_N_TILE] = {};
 #ifndef SOC_GEMM_HW_HOST
-#pragma HLS ARRAY_PARTITION variable=accum complete
+#pragma HLS ARRAY_PARTITION variable=accum complete dim=0
 #endif
 
 shared_activation_tiles:
@@ -336,112 +350,113 @@ shared_activation_tiles:
                                     bad_x_scale);
 
         uint32_t groups_in_tile = row_interleaved
-                                      ? (m + SOC_GEMM_HW_N_TILE - 1) /
-                                            SOC_GEMM_HW_N_TILE
-                                      : m;
+                                      ? (m + SOC_GEMM_HW_ROW_TILE - 1) /
+                                            SOC_GEMM_HW_ROW_TILE
+                                      : (m + SOC_GEMM_PES - 1) / SOC_GEMM_PES;
         uint32_t total_slots =
             groups_in_tile * nb * SOC_GEMM_HW_N_TILE;
-        uint32_t lane = 0;
-        uint32_t b = 0;
+        uint8_t lane = 0;
+        uint8_t b = 0;
         uint32_t group = 0;
-        soc_gemm_word held_w0 = 0;
+        soc_gemm_word held_w0[SOC_GEMM_PES] = {};
 #if SOC_GEMM_WEIGHT_BITS == 8
-        soc_gemm_word held_w1 = 0;
+        soc_gemm_word held_w1[SOC_GEMM_PES] = {};
 #endif
-        uint16_t held_scale_bits = 0;
+        uint16_t held_scale_bits[SOC_GEMM_PES] = {};
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS ARRAY_PARTITION variable=held_w0 complete
+#if SOC_GEMM_WEIGHT_BITS == 8
+#pragma HLS ARRAY_PARTITION variable=held_w1 complete
+#endif
+#pragma HLS ARRAY_PARTITION variable=held_scale_bits complete
+#endif
 
     shared_compute_slots:
         for (uint32_t slot = 0; slot < total_slots; ++slot) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS PIPELINE II=1
 #endif
-            uint32_t row_base = group * SOC_GEMM_HW_N_TILE;
-            uint32_t active_lanes = row_interleaved
-                                        ? m - row_base
-                                        : active_columns;
-            if (active_lanes > SOC_GEMM_HW_N_TILE) {
-                active_lanes = SOC_GEMM_HW_N_TILE;
-            }
-            bool active = lane < active_lanes;
-
-            soc_gemm_word selected_w0 = held_w0;
-#if SOC_GEMM_WEIGHT_BITS == 8
-            soc_gemm_word selected_w1 = held_w1;
-#endif
-            uint16_t selected_scale_bits = held_scale_bits;
-
-            if (row_interleaved) {
-                if (active) {
-                    selected_w0 = q0_fifo[lane].read();
-#if SOC_GEMM_WEIGHT_BITS == 8
-                    selected_w1 = q1_fifo[lane].read();
-#endif
-                    selected_scale_bits = scale_fifo[lane].read();
-                }
-            } else {
-                if (lane == 0) {
-                    held_w0 = q0_fifo[0].read();
-#if SOC_GEMM_WEIGHT_BITS == 8
-                    held_w1 = q1_fifo[0].read();
-#endif
-                    held_scale_bits = scale_fifo[0].read();
-                }
-                selected_w0 = held_w0;
-#if SOC_GEMM_WEIGHT_BITS == 8
-                selected_w1 = held_w1;
-#endif
-                selected_scale_bits = held_scale_bits;
-            }
-
-            bool scale_ok = !active || finite_half(selected_scale_bits);
-            if (active && !scale_ok) {
-                bad_w_scale = true;
-            }
-
-            // This is the only dot-product call site in the runtime-selected
-            // N=1/N>1 schedules. The lane interpretation changes, not the
-            // physical multiplier/reduction and FP accumulation pipeline.
-            float prev = b == 0 ? 0.0f : accum[0];
-            float next = prev;
-            if (active && scale_ok) {
-                uint32_t x_lane = row_interleaved ? 0u : lane;
-#if SOC_GEMM_WEIGHT_BITS == 8
-                int32_t sumi =
-                    dot_beat(selected_w0, x_words[x_lane][2 * b]) +
-                    dot_beat(selected_w1, x_words[x_lane][2 * b + 1]);
-#else
-                int32_t sumi =
-                    dot_q4_0_block(selected_w0,
-                                   x_words[x_lane][2 * b],
-                                   x_words[x_lane][2 * b + 1]);
-#endif
-                float w_scale = dot_half_to_float(selected_scale_bits);
-                float scale_product = w_scale * x_scales[x_lane][b];
-                float term = (float)sumi * scale_product;
-                next = prev + term;
-            }
-
-            if (b + 1 == nb) {
-                shared_output_packet output;
-                output.value = next;
-                output.index = row_interleaved
-                                   ? row_base + lane
-                                   : (col_base + lane) * m + group;
-                output.valid = active && !bad_x_scale && !bad_w_scale;
-                output_fifo.write(output);
-            }
-
-            for (uint32_t i = 0; i < SOC_GEMM_HW_N_TILE - 1; ++i) {
+            shared_output_group output;
+            // Both PEs consume the same activation block and different rows.
+            uint32_t x_lane = row_interleaved ? 0u : lane;
+        shared_compute_pes:
+            for (uint32_t pe = 0; pe < SOC_GEMM_PES; ++pe) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS UNROLL
 #endif
-                accum[i] = accum[i + 1];
-            }
-            accum[SOC_GEMM_HW_N_TILE - 1] = next;
+                uint32_t row = row_interleaved
+                    ? group * SOC_GEMM_HW_ROW_TILE + lane * SOC_GEMM_PES + pe
+                    : group * SOC_GEMM_PES + pe;
+                bool active = row < m && (row_interleaved || lane < active_columns);
+                soc_gemm_word selected_w0 = held_w0[pe];
+#if SOC_GEMM_WEIGHT_BITS == 8
+                soc_gemm_word selected_w1 = held_w1[pe];
+#endif
+                uint16_t selected_scale_bits = held_scale_bits[pe];
+                if (row_interleaved) {
+                    if (active) {
+                        uint32_t queue = lane * SOC_GEMM_PES + pe;
+                        selected_w0 = q0_fifo[queue].read();
+#if SOC_GEMM_WEIGHT_BITS == 8
+                        selected_w1 = q1_fifo[queue].read();
+#endif
+                        selected_scale_bits = scale_fifo[queue].read();
+                    }
+                } else {
+                    if (lane == 0 && row < m) {
+                        held_w0[pe] = q0_fifo[pe].read();
+#if SOC_GEMM_WEIGHT_BITS == 8
+                        held_w1[pe] = q1_fifo[pe].read();
+#endif
+                        held_scale_bits[pe] = scale_fifo[pe].read();
+                    }
+                    selected_w0 = held_w0[pe];
+#if SOC_GEMM_WEIGHT_BITS == 8
+                    selected_w1 = held_w1[pe];
+#endif
+                    selected_scale_bits = held_scale_bits[pe];
+                }
 
-            if (lane + 1 == SOC_GEMM_HW_N_TILE) {
+                bool scale_ok = !active || finite_half(selected_scale_bits);
+                if (active && !scale_ok) {
+                    bad_w_scale = true;
+                }
+                float prev = b == 0 ? 0.0f : accum[pe][0];
+                float next = prev;
+                if (active && scale_ok) {
+#if SOC_GEMM_WEIGHT_BITS == 8
+                    int32_t sumi =
+                        dot_beat(selected_w0, x_words[x_lane][2 * b]) +
+                        dot_beat(selected_w1, x_words[x_lane][2 * b + 1]);
+#else
+                    int32_t sumi = dot_q4_0_block(selected_w0,
+                                                x_words[x_lane][2 * b],
+                                                x_words[x_lane][2 * b + 1]);
+#endif
+                    float w_scale = dot_half_to_float(selected_scale_bits);
+                    float scale_product = w_scale * x_scales[x_lane][b];
+                    float term = (float)sumi * scale_product;
+                    next = prev + term;
+                }
+                output.pe[pe].value = next;
+                output.pe[pe].index = row_interleaved ? row : (col_base + lane) * m + row;
+                output.pe[pe].valid = active && !bad_x_scale && !bad_w_scale;
+
+                for (uint32_t i = 0; i < SOC_GEMM_HW_N_TILE - 1; ++i) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS UNROLL
+#endif
+                    accum[pe][i] = accum[pe][i + 1];
+                }
+                accum[pe][SOC_GEMM_HW_N_TILE - 1] = next;
+            }
+            if (b == last_block) {
+                output_fifo.write(output);
+            }
+
+            if (lane == SOC_GEMM_HW_N_TILE - 1) {
                 lane = 0;
-                if (b + 1 == nb) {
+                if (b == last_block) {
                     b = 0;
                     ++group;
                 } else {
@@ -461,24 +476,27 @@ shared_activation_tiles:
 }
 
 #if SOC_GEMM_WEIGHT_BITS == 4
-// N=1 emits adjacent gate/up lanes. N>1 emits a tile of gate columns,
-// then the same columns for up. Invalid tail slots also advance the delay.
-static void apply_swiglu(hls::stream<shared_output_packet> &input,
-                         hls::stream<shared_output_packet> &output,
+// One PE delays gate results until up arrives. Two PEs emit gate/up pairs.
+static void apply_swiglu(hls::stream<shared_output_group> &input,
+                         hls::stream<shared_output_group> &output,
                          uint32_t packets, bool fused, bool decode) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS INLINE off
 #endif
+#if SOC_GEMM_PES == 1
     float history[SOC_GEMM_HW_N_TILE] = {};
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS ARRAY_PARTITION variable=history complete
+#endif
 #endif
 swiglu_packets:
     for (uint32_t i = 0; i < packets; ++i) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS PIPELINE II=1
 #endif
-        shared_output_packet p = input.read();
+        shared_output_group values = input.read();
+#if SOC_GEMM_PES == 1
+        shared_output_packet p = values.pe[0];
         float gate = decode ? history[0] : history[SOC_GEMM_HW_N_TILE - 1];
         for (int j = SOC_GEMM_HW_N_TILE - 1; j > 0; --j) {
 #ifndef SOC_GEMM_HW_HOST
@@ -487,12 +505,20 @@ swiglu_packets:
             history[j] = history[j - 1];
         }
         history[0] = p.value;
+#else
+        // Adjacent rows place gate and up in the same packet in both schedules.
+        float gate = values.pe[0].value;
+        shared_output_packet p = values.pe[1];
+#endif
         if (fused) {
             p.valid = p.valid && (p.index & 1u);
+#if SOC_GEMM_PES == 2
+            p.valid = p.valid && values.pe[0].valid;
+            values.pe[0].valid = false;
+#endif
             p.index >>= 1;
             if (p.valid) {
-                // Float exp overflows below -89. Avoid passing huge arguments
-                // to the exponential unit on either saturated tail.
+                // Avoid exponential overflow on saturated tails.
                 float arg = gate < -89.0f || gate > 20.0f ? 0.0f : -gate;
                 float silu = gate / (1.0f + expf(arg));
                 if (gate < -89.0f) silu = -0.0f;
@@ -500,24 +526,30 @@ swiglu_packets:
                 p.value = silu * p.value;
             }
         }
-        output.write(p);
+        values.pe[SOC_GEMM_PES - 1] = p;
+        output.write(values);
     }
 }
 #endif
 
 static void write_shared_outputs(
-                 hls::stream<shared_output_packet> &output_fifo,
+                 hls::stream<shared_output_group> &output_fifo,
                  float *y,
                  uint32_t packets) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS INLINE off
 #endif
+    shared_output_group values;
 write_shared_output_packets:
-    for (uint32_t i = 0; i < packets; ++i) {
+    for (uint32_t i = 0; i < packets * SOC_GEMM_PES; ++i) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS PIPELINE II=1
 #endif
-        shared_output_packet output = output_fifo.read();
+        uint32_t pe = i % SOC_GEMM_PES;
+        if (pe == 0) {
+            values = output_fifo.read();
+        }
+        shared_output_packet output = values.pe[pe];
         if (output.valid) {
             y[output.index] = output.value;
         }
@@ -540,12 +572,12 @@ static void run_shared_dataflow(
     // One physical FIFO set feeds both schedules. Depth 152 holds one
     // maximum-width row per lane; as compute consumes the current row, the
     // producer refills the released entries with the following row.
-    hls::stream<soc_gemm_word> q0_fifo[SOC_GEMM_HW_N_TILE];
+    hls::stream<soc_gemm_word> q0_fifo[SOC_GEMM_HW_ROW_TILE];
 #if SOC_GEMM_WEIGHT_BITS == 8
-    hls::stream<soc_gemm_word> q1_fifo[SOC_GEMM_HW_N_TILE];
+    hls::stream<soc_gemm_word> q1_fifo[SOC_GEMM_HW_ROW_TILE];
 #endif
-    hls::stream<uint16_t> scale_fifo[SOC_GEMM_HW_N_TILE];
-    hls::stream<shared_output_packet> output_fifo;
+    hls::stream<uint16_t> scale_fifo[SOC_GEMM_HW_ROW_TILE];
+    hls::stream<shared_output_group> output_fifo;
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS ARRAY_PARTITION variable=q0_fifo complete dim=1
 #pragma HLS STREAM variable=q0_fifo depth=152
@@ -563,9 +595,9 @@ static void run_shared_dataflow(
         row_interleaved ? 1u : (n + SOC_GEMM_HW_N_TILE - 1) /
                                      SOC_GEMM_HW_N_TILE;
     uint32_t groups = row_interleaved
-                          ? (m + SOC_GEMM_HW_N_TILE - 1) /
-                                SOC_GEMM_HW_N_TILE
-                          : column_tiles * m;
+                          ? (m + SOC_GEMM_HW_ROW_TILE - 1) /
+                                SOC_GEMM_HW_ROW_TILE
+                          : column_tiles * ((m + SOC_GEMM_PES - 1) / SOC_GEMM_PES);
     uint32_t output_packets = groups * SOC_GEMM_HW_N_TILE;
 
     load_shared_quants(w_quants, q0_fifo,
@@ -581,7 +613,7 @@ static void run_shared_dataflow(
                           scale_fifo, x_native, output_fifo,
                           m, nb, n, status);
 #if SOC_GEMM_WEIGHT_BITS == 4
-    hls::stream<shared_output_packet> final_fifo;
+    hls::stream<shared_output_group> final_fifo;
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS STREAM variable=final_fifo depth=16
 #endif
@@ -628,8 +660,8 @@ void soc_gemm_hw(const soc_gemm_word *w_quants,
         return;
     }
 
-    // One DATAFLOW network and one flattened dot-product pipeline serve both
-    // schedules. For N=1 the contexts are rows; for N>1 they are columns.
+    // Each PE has 16 (or 8) contexts. N=1 rotates rows; N>1 rotates columns.
+    // Both schedules share the same physical PEs.
     run_shared_dataflow(w_quants, w_scales, x_native, y,
                         m, nb, n, fused, status);
 }

@@ -15,18 +15,31 @@ def period(root, key):
     return value
 
 
-def measure(reports, mhz):
-    top = ET.parse(reports / "soc_gemm_hw_csynth.xml")
-    loop = "shared_compute_slots"
+def pipeline_report(reports, loop):
     paths = list(reports.glob("*" + loop + "*_csynth.xml"))
     if len(paths) != 1:
-        raise ValueError("missing or ambiguous compute module")
-    compute = ET.parse(paths[0])
-    nodes = [n for n in compute.findall(".//SummaryOfLoopLatency/*")
+        raise ValueError("missing or ambiguous module for " + loop)
+    tree = ET.parse(paths[0])
+    nodes = [n for n in tree.findall(".//SummaryOfLoopLatency/*")
              if n.tag == loop or n.findtext("Name") == loop]
     if len(nodes) != 1 or len(nodes[0].findall("PipelineII")) != 1:
-        raise ValueError("missing or ambiguous achieved compute II")
-    ii = int(nodes[0].findtext("PipelineII"))
+        raise ValueError("missing or ambiguous achieved II for " + loop)
+    return tree, int(nodes[0].findtext("PipelineII"))
+
+
+def loader_metrics(reports, mhz):
+    quants, quant_ii = pipeline_report(reports, "load_shared_quant_blocks")
+    scales, scale_ii = pipeline_report(reports, "load_shared_scale_blocks")
+    for tree in (quants, scales):
+        if abs(period(tree, "TargetClockPeriod") - 1000.0 / mhz) > 0.0051:
+            raise ValueError("wrong loader HLS target")
+    return (quant_ii, scale_ii, period(quants, "EstimatedClockPeriod"),
+            period(scales, "EstimatedClockPeriod"))
+
+
+def measure(reports, mhz):
+    top = ET.parse(reports / "soc_gemm_hw_csynth.xml")
+    compute, ii = pipeline_report(reports, "shared_compute_slots")
     epilogues = []
     for path in reports.glob("*swiglu*_csynth.xml"):
         tree = ET.parse(path)
@@ -44,7 +57,9 @@ def measure(reports, mhz):
             raise ValueError("wrong HLS target")
     top_ns = period(top, "EstimatedClockPeriod")
     loop_ns = period(compute, "EstimatedClockPeriod")
-    ok = ii == sg_ii == 1 and max(top_ns, loop_ns, sg_ns) <= target
+    quant_ii, scale_ii, quant_ns, scale_ns = loader_metrics(reports, mhz)
+    ok = (ii == sg_ii == quant_ii == scale_ii == 1 and
+          max(top_ns, loop_ns, sg_ns, quant_ns, scale_ns) <= target)
     return ii, top_ns, loop_ns, sg_ii, sg_ns, ok
 
 
@@ -52,5 +67,8 @@ if __name__ == "__main__":
     ii, top, loop, sg_ii, sg_ns, ok = measure(Path(sys.argv[1]), int(sys.argv[2]))
     print("shared_compute_slots II=%d top_ns=%s loop_ns=%s" % (ii, top, loop))
     print("swiglu_packets II=%d estimate_ns=%s" % (sg_ii, sg_ns))
+    quant_ii, scale_ii, quant_ns, scale_ns = loader_metrics(Path(sys.argv[1]), int(sys.argv[2]))
+    print("weight_loader II=%d estimate_ns=%s scale_loader II=%d estimate_ns=%s" %
+          (quant_ii, quant_ns, scale_ii, scale_ns))
     if not ok:
-        sys.exit("Q4 requires both loops at achieved II=1 and all estimates within target")
+        sys.exit("Q4 requires compute, SwiGLU and both loaders at II=1 and all estimates within target")

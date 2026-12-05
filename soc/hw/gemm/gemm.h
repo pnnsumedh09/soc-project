@@ -24,10 +24,22 @@ typedef ap_uint<128> soc_gemm_word;
 #define SOC_GEMM_LANES 8
 #endif
 
+// Each PE has a separate dot product and FP32 accumulator pipeline.
+#ifndef SOC_GEMM_PES
+#define SOC_GEMM_PES 1
+#endif
+#if SOC_GEMM_PES != 1 && SOC_GEMM_PES != 2
+#error "SOC_GEMM_PES must be 1 or 2"
+#endif
+#if SOC_GEMM_PES == 2 && SOC_GEMM_WEIGHT_BITS != 4
+#error "Two PEs currently require Q4_0 weights"
+#endif
+
 enum {
     SOC_GEMM_HW_MAX_NB = 152,
     SOC_GEMM_HW_MAX_M = 151936,
     SOC_GEMM_HW_N_TILE = SOC_GEMM_LANES,
+    SOC_GEMM_HW_ROW_TILE = SOC_GEMM_PES * SOC_GEMM_LANES,
     SOC_GEMM_HW_PREFETCH_ROWS = 16,
     // Provisional until the benchmark shape logger gives the real maximum N.
     SOC_GEMM_HW_MAX_N = 4096,

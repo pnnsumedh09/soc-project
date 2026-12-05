@@ -41,7 +41,7 @@ cd [file dirname $work]
 
 open_project -reset [file tail $work]
 set_top soc_gemm_hw
-set flags "-std=c++11 -ffp-contract=off -DSOC_GEMM_WEIGHT_BITS=$bits -DSOC_GEMM_LANES=$lanes"
+set flags "-std=c++11 -ffp-contract=off -DSOC_GEMM_WEIGHT_BITS=$bits -DSOC_GEMM_LANES=$lanes -DSOC_GEMM_PES=$pes"
 set design_flags "$flags -I$half_inc"
 add_files "$here/gemm.cpp" -cflags $design_flags
 add_files $half_src -cflags $design_flags
@@ -66,7 +66,7 @@ set_directive_interface -mode m_axi -offset slave -bundle activation -depth 4134
     -max_read_burst_length 16 -num_read_outstanding 4 \
     -max_write_burst_length 2 -num_write_outstanding 1 \
     -max_widen_bitwidth 32 soc_gemm_hw x_native
-set_directive_interface -mode m_axi -offset slave -bundle output -depth 128 \
+set_directive_interface -mode m_axi -offset slave -bundle output -depth 1122 \
     -max_read_burst_length 2 -num_read_outstanding 1 \
     -max_write_burst_length 16 -num_write_outstanding 2 \
     -max_widen_bitwidth 32 soc_gemm_hw y
