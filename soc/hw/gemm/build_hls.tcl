@@ -52,6 +52,10 @@ set_part $part
 create_clock -period [expr {1000.0 / $mhz}] -name default
 config_compile -unsafe_math_optimizations=false
 config_compile -no_signed_zeros=false
+if {$block64} {
+    # Both dot units need a scale conversion each cycle.
+    set_directive_inline dot_half_to_float
+}
 
 # Co-simulation depths cover the largest testbench shape, not the runtime maxima.
 set_directive_interface -mode m_axi -offset slave -bundle weights -depth 4864 \

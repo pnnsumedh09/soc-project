@@ -35,11 +35,12 @@ def measure(reports, mhz):
         raise ValueError('wrong top target')
     top_ns = period(top, 'EstimatedClockPeriod')
     ci, ct = pipelines(reports, 'block64_compute_slots', 1, mhz)
+    ri, rt = pipelines(reports, 'block64_accumulate_slots', 1, mhz)
     ai, at = pipelines(reports, 'block64_assemble_beats', 1, mhz)
     gi, gt = pipelines(reports, 'swiglu_packets', 1, mhz)
     qi, si, qt, st = loader_metrics(reports, mhz)
-    ok = ci == ai == gi == qi == si == 1 and max(top_ns, ct, at, gt, qt, st) <= target
-    return ci, top_ns, ct, gi, gt, ok
+    ok = ci == ri == ai == gi == qi == si == 1 and max(top_ns, ct, rt, at, gt, qt, st) <= target
+    return max(ci, ri), top_ns, max(ct, rt), gi, gt, ok
 
 
 if __name__ == '__main__':
@@ -47,6 +48,7 @@ if __name__ == '__main__':
     result = measure(reports, mhz)
     print('block64 compute_II=%s top_ns=%s compute_ns=%s swiglu_II=%s swiglu_ns=%s' % result[:5])
     print('weight_II=%s scale_II=%s weight_ns=%s scale_ns=%s' % loader_metrics(reports, mhz))
+    print('accumulator II/ns:', pipelines(reports, 'block64_accumulate_slots', 1, mhz))
     print('assembler II/ns:', pipelines(reports, 'block64_assemble_beats', 1, mhz))
     if not result[-1]:
         sys.exit('Block64 requires all pipelines II=1 and all periods within target')

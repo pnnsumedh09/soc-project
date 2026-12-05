@@ -129,3 +129,30 @@ This is a targeted workaround to test, not a verified fix. It leaves arithmetic,
 tile ownership and HP routing unchanged. STP can increase control-fanout timing
 pressure, so synthesis timing and RTL co-simulation remain required. First retry
 only 300 MHz and preserve the original `hs_err_pid838540.log` and synthesis log.
+
+## Accumulation scheduling revision
+
+The STP retry synthesized with compute II=2 and 4.37 ns. Its scheduler reported
+an accumulator carried dependency (`p_out15`) and two serial fadd operations
+on the critical path. It did not report a tile-port scheduling violation in
+that compute loop. Activation loading separately reported II=34.
+
+The revised compute task emits two scaled terms plus first/last/valid metadata
+for EVERY slot, including inactive tails. A separate DATAFLOW task owns 16
+indexed accumulator registers; slot s accesses context s modulo 16. The true
+RAW dependency distance is therefore 16, explicitly declared to HLS. This is
+not a false-dependency override. Both FP additions request fulldsp latency=5,
+using the original `(prev + term0) + term1` order; an odd final block bypasses
+the second result. The compute task has no accumulator feedback.
+
+The new term FIFO adds storage. Resource usage, achieved II and timing must be
+remeasured. The CSV achieved_II and compute_ns fields now report the maximum
+of dot-stage and accumulator-stage results. Both must pass, along with the
+existing assembler, loaders and SwiGLU checks. Old reports without the new
+accumulator module require their original checker, retained in the sweep snapshot.
+
+The revised host tests pass; no Vitis result is available yet for this revision.
+
+Block64 also inlines the existing half-to-float helper so the two dot units do
+not rely on a single shared conversion module accepting two calls per cycle.
+The conversion arithmetic itself is unchanged.
