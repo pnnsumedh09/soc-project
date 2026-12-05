@@ -87,9 +87,9 @@ static void assemble_block64(hls::stream<soc_gemm_word> &q0,
 }
 
 struct block64_terms {
-    float term0, term1;
+    float pair_sum;
     uint32_t index;
-    bool first, last, second, valid;
+    bool first, last, valid;
 };
 
 static void compute_block64(hls::stream_of_blocks<block64_tile> &tiles,
@@ -140,10 +140,10 @@ static void compute_block64(hls::stream_of_blocks<block64_tile> &tiles,
                         }
                     }
                     block64_terms p;
-                    p.term0 = terms[0]; p.term1 = terms[1];
+                    // Pair before the feedback stage; preserve a lone final block.
+                    p.pair_sum = base + local_b + 1 < nb ? terms[0] + terms[1] : terms[0];
                     p.first = base == 0 && local_b == 0;
                     p.last = base + local_b + 2 >= nb;
-                    p.second = base + local_b + 1 < nb;
                     p.index = decode ? row : (16*t + lane)*m + row;
                     p.valid = active && !bad_x && !bad_w;
                     output.write(p);
@@ -176,9 +176,7 @@ block64_accumulate_slots:
 #pragma HLS DEPENDENCE variable=accum inter RAW distance=16 true
         block64_terms p = input.read();
         float prev = p.first ? 0.0f : accum[lane];
-        float first_sum = prev + p.term0;
-        float second_sum = first_sum + p.term1;
-        float next = p.second ? second_sum : first_sum;
+        float next = prev + p.pair_sum;
         accum[lane] = next;
         if (p.last) {
             shared_output_group result;

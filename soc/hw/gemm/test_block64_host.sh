@@ -17,6 +17,7 @@ for config in block64 row1 row2 q8; do
         soc/hw/gemm/gemm.cpp soc/hw/gemm/tb.cpp soc/hw/common/dot_q8_0_core.cpp \
         -o "$build/$config"
     "$build/$config" > "$build/$config.log"
+    if [ "$config" = block64 ]; then grep PAIR_ROUNDING "$build/$config.log"; fi
     tail -1 "$build/$config.log"
 done
 for block64 in 0 1; do

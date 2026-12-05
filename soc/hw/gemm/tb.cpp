@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <limits>
 
 static void run_test_kernel(const soc_gemm_word *q, const uint16_t *s,
         const uint8_t *x, float *y, uint32_t m, uint32_t nb, uint32_t n, uint32_t &status) {
@@ -18,6 +19,11 @@ static void run_test_kernel(const soc_gemm_word *q, const uint16_t *s,
 
 static uint32_t rng_state = 0x12345678u;
 static int failures = 0;
+#if SOC_GEMM_BLOCK64
+static double max_reorder_abs = 0, max_reorder_normalized = 0, max_fused_reorder_abs = 0;
+static double max_fused_scaled_error = 0;
+static size_t reordered_values = 0;
+#endif
 
 // Vitis co-simulation copies the complete depth declared for every m_axi
 // pointer, even when a particular test shape uses fewer elements. Keep these
@@ -149,9 +155,16 @@ static void run_shape(uint32_t m, uint32_t nb, uint32_t n, bool fused = false) {
         }
     }
 
+#if SOC_GEMM_BLOCK64
+    std::vector<float> sequential(expected.size());
+#endif
     for (uint32_t col = 0; col < n; ++col) {
         for (uint32_t row = 0; row < m; ++row) {
             float sum = 0.0f;
+#if SOC_GEMM_BLOCK64
+            float paired = 0.0f, held = 0.0f;
+            double magnitude = 0;
+#endif
             for (uint32_t b = 0; b < nb; ++b) {
                 const uint8_t *wb = &w_values[((size_t)row * nb + b) * 32];
                 const uint8_t *xb = &x_native[((size_t)col * nb + b) * 34 + 2];
@@ -167,8 +180,30 @@ static void run_shape(uint32_t m, uint32_t nb, uint32_t n, bool fused = false) {
                                                 ((uint16_t)x_native[((size_t)col * nb + b) * 34 + 1] << 8));
                 float term = (float)sumi * scale;
                 sum = sum + term;
+#if SOC_GEMM_BLOCK64
+                magnitude += std::fabs((double)term);
+                if ((b & 1u) == 0) held = term;
+                else paired = paired + (held + term);
+#endif
             }
+#if SOC_GEMM_BLOCK64
+            if (nb & 1u) paired = paired + held;
+            double error = std::fabs((double)paired - sum);
+            double neps = nb * (double)std::numeric_limits<float>::epsilon();
+            // Compare two summations of the same rounded terms; allow each its rounding bound.
+            double bound = 2 * neps / (1 - neps) * magnitude;
+            if (!std::isfinite(paired) || error > bound) {
+                std::fprintf(stderr, "FAIL summation error=%g bound=%g\n", error, bound);
+                ++failures;
+            }
+            max_reorder_abs = std::max(max_reorder_abs, error);
+            if (magnitude) max_reorder_normalized = std::max(max_reorder_normalized, error / magnitude);
+            reordered_values += float_bits(paired) != float_bits(sum);
+            sequential[(size_t)col * m + row] = sum;
+            expected[(size_t)col * m + row] = paired;
+#else
             expected[(size_t)col * m + row] = sum;
+#endif
         }
     }
 
@@ -176,6 +211,17 @@ static void run_shape(uint32_t m, uint32_t nb, uint32_t n, bool fused = false) {
         for (size_t i = 0; i < expected.size()/2; ++i) {
             float gate = expected[2*i];
             expected[i] = (gate / (1.0f + std::exp(-gate))) * expected[2*i+1];
+#if SOC_GEMM_BLOCK64
+            float old_gate = sequential[2*i];
+            float old_value = (old_gate / (1.0f + std::exp(-old_gate))) * sequential[2*i+1];
+            double fused_error = std::fabs((double)expected[i] - old_value);
+            max_fused_reorder_abs = std::max(max_fused_reorder_abs, fused_error);
+            max_fused_scaled_error = std::max(max_fused_scaled_error, fused_error / (1 + std::fabs((double)old_value)));
+            if (!(fused_error <= SOC_SWIGLU_ATOL + SOC_SWIGLU_RTOL * std::fabs((double)old_value))) {
+                std::fprintf(stderr, "FAIL fused reassociation error=%g reference=%g\n", fused_error, old_value);
+                ++failures;
+            }
+#endif
         }
         expected.resize(expected.size()/2);
     }
@@ -292,6 +338,10 @@ int main() {
 #endif
     bad_shapes();
     bad_scales();
+#if SOC_GEMM_BLOCK64
+    std::printf("PAIR_ROUNDING changed=%zu max_abs=%g max_abs_over_sum_abs_terms=%g fused_max_abs=%g fused_max_abs_over_1_plus_abs_ref=%g\n",
+                reordered_values, max_reorder_abs, max_reorder_normalized, max_fused_reorder_abs, max_fused_scaled_error);
+#endif
     std::printf("Q%u_0 GEMM C-SIM %s; failures=%d\n",
                 SOC_GEMM_WEIGHT_BITS,
                 failures == 0 ? "PASS" : "FAIL", failures);

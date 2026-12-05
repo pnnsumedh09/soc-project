@@ -9,7 +9,8 @@ The previous row-parallel designs remain selectable with BLOCK64=0.
 
 - Keep the existing row-major quant and FP16 scale allocations unchanged.
 - Each compute slot consumes adjacent blocks b and b+1 of one row. Preserve
-  independent scales and sequential FP32 additions `(prev + term0) + term1`.
+  independent scales. Add each block pair before the accumulator:
+  `prev + (term0 + term1)`. This intentionally changes FP32 rounding.
 - Decode rotates 16 rows. Multi-token GEMM rotates 16 columns and reuses each
   row's weights. An odd last block uses one dot unit.
 - For each group, load 32-block row chunks. HP0 loads blocks 0..15 of each
@@ -68,8 +69,10 @@ This runs sanitized numerical tests for block64, the previous Q4 one/two-row
 PE variants and Q8; HAL ABI/completion/error tests; report-parser tests.
 The block64 host model uses concurrent threads, bounded FIFOs and exactly two
 owned tile banks. It checks functional ordering/backpressure, not RTL timing
-or DDR behavior. Normal GEMM remains bitwise checked; SwiGLU uses its existing
-tolerance. Vitis C simulation uses the real Vitis libraries instead.
+or DDR behavior. Block64 GEMM is bitwise checked against a pair-first reference and also
+compared against the original summation using a rounding-error bound. SwiGLU
+uses its existing tolerance against the pair-first reference; its reference
+change is also checked against that tolerance. Vitis C simulation uses the real Vitis libraries instead.
 
 After loading Xilinx 2022.2 on Mario, run synthesis only:
 
@@ -174,3 +177,23 @@ been removed so scheduling can select the adder implementations and latencies.
 Arithmetic order, context count, dot generation, DDR layout and HP mapping are
 unchanged. Host tests cannot validate memory scheduling directives; inspect
 synthesis and run RTL co-simulation before treating this as a hardware fix.
+
+## Current candidate: pair first, then accumulate
+
+The dual-port-memory retry produced dot II=1 and accumulator II=2. HLS now
+reported the correct distance-16 RAW dependency, but the sequential two-add
+feedback path could not satisfy it (accumulator pipeline depth 30).
+
+With the user's approval to change rounding, compute now emits one pair sum
+per slot. The accumulator performs only `prev + pair_sum`. A lone final block
+bypasses the pair addition. There are still 16 accumulator contexts; weight
+layout, scale handling, HP mapping and tile buffers are unchanged. The term
+FIFO now carries one float rather than two. No adder latency is forced.
+
+Host tests check ordinary results bitwise against an independently computed
+pair-first reference. They compare pair-first and original sequential sums
+using twice the standard gamma_n bound on the sum of absolute rounded terms.
+Fused reference differences must also satisfy the existing SwiGLU absolute/
+relative tolerance. These synthetic tests are not model-level quality validation.
+The PAIR_ROUNDING line reports absolute and scaled differences. HLS synthesis
+and RTL co-simulation remain required; no II=1 or timing claim is made yet.
