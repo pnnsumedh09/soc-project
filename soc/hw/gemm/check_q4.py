@@ -20,8 +20,12 @@ def pipeline_report(reports, loop):
     if len(paths) != 1:
         raise ValueError("missing or ambiguous module for " + loop)
     tree = ET.parse(paths[0])
-    nodes = [n for n in tree.findall(".//SummaryOfLoopLatency/*")
-             if n.tag == loop or n.findtext("Name") == loop]
+    nodes = []
+    for node in tree.findall(".//SummaryOfLoopLatency/*"):
+        name = node.findtext("Name") or node.tag
+        # Flattened loop names include their outer loop as a prefix.
+        if name == loop or name.endswith("_" + loop):
+            nodes.append(node)
     if len(nodes) != 1 or len(nodes[0].findall("PipelineII")) != 1:
         raise ValueError("missing or ambiguous achieved II for " + loop)
     return tree, int(nodes[0].findtext("PipelineII"))

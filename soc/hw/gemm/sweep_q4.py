@@ -14,6 +14,16 @@ import xml.etree.ElementTree as ET
 
 from check_q4 import loader_metrics, measure
 
+CSV_FIELDS = ["MHz", "contexts_per_PE", "PEs", "achieved_II", "top_ns", "compute_ns",
+              "swiglu_II", "swiglu_ns", "weight_loader_II", "scale_loader_II",
+              "weight_loader_ns", "scale_loader_ns",
+              "HLS_BRAM18", "HLS_DSP", "HLS_FF", "HLS_LUT", "HLS"]
+
+
+def variant_tag(mhz, lanes, pes):
+    return "q4_f%d_b64_o8%s_sg%s" % (mhz, "_l16" if lanes == 16 else "",
+                                    "_pe2" if pes == 2 else "")
+
 
 def resources(reports):
     tree = ET.parse(reports / "soc_gemm_hw_csynth.xml")
@@ -31,8 +41,46 @@ def resources(reports):
     return result
 
 
+def recheck(work):
+    with (work / "sweep.csv").open() as table:
+        previous = list(csv.DictReader(table))
+    if not previous:
+        raise ValueError("sweep.csv has no variants to recheck")
+    output = work / "sweep_rechecked.csv"
+    passed = 0
+    with output.open("w") as table:
+        writer = csv.writer(table)
+        writer.writerow(CSV_FIELDS)
+        for entry in previous:
+            mhz, lanes, pes = (int(entry[key]) for key in ("MHz", "contexts_per_PE", "PEs"))
+            if not 100 <= mhz <= 350 or lanes not in (8, 16) or pes not in (1, 2):
+                raise ValueError("invalid variant configuration in sweep.csv")
+            reports = (work / "soc/hw/hls_work/gemm" / variant_tag(mhz, lanes, pes)
+                       / "solution/syn/report")
+            ii, top, loop, sg_ii, sg_ns = "", "", "", "", ""
+            loaders = ["", "", "", ""]
+            area = ["", "", "", ""]
+            result = "ERROR"
+            try:
+                area = resources(reports)
+                loaders = list(loader_metrics(reports, mhz))
+                ii, top, loop, sg_ii, sg_ns, ok = measure(reports, mhz)
+                result = "REPORT_PASS" if ok else "REPORT_REJECT"
+                passed += int(ok)
+            except (OSError, TypeError, ValueError, ET.ParseError) as exc:
+                print(exc, flush=True)
+            row = [mhz, lanes, pes, ii, top, loop, sg_ii, sg_ns] + loaders + area + [result]
+            writer.writerow(row)
+            print(*row, flush=True)
+    print("Report-only recheck:", output)
+    print("Simulation and synthesis were not rerun; original sweep.csv and logs are preserved.")
+    return 0 if passed == len(previous) else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recheck", type=Path, metavar="RESULTS_DIR",
+                        help="re-evaluate existing HLS reports without running Xilinx tools")
     parser.add_argument("--implement", action="store_true",
                         help="co-simulate, export and route every passing 250/300 MHz variant")
     parser.add_argument("--mhz", nargs="+", type=int, default=[250])
@@ -40,6 +88,10 @@ def main():
                         help="accumulator contexts per PE")
     parser.add_argument("--pes", nargs="+", type=int, choices=(1, 2), default=[1])
     args = parser.parse_args()
+    if args.recheck:
+        if args.implement:
+            parser.error("--recheck cannot be combined with --implement")
+        return recheck(args.recheck)
     if any(f < 100 or f > 350 for f in args.mhz):
         parser.error("MHz must be within 100..350")
     if not shutil.which("vitis_hls"):
@@ -90,16 +142,12 @@ def main():
     attempted = 0
     with (work / "sweep.csv").open("w") as table:
         writer = csv.writer(table)
-        writer.writerow(["MHz", "contexts_per_PE", "PEs", "achieved_II", "top_ns", "compute_ns",
-                         "swiglu_II", "swiglu_ns", "weight_loader_II", "scale_loader_II",
-                         "weight_loader_ns", "scale_loader_ns",
-                         "HLS_BRAM18", "HLS_DSP", "HLS_FF", "HLS_LUT", "HLS"])
+        writer.writerow(CSV_FIELDS)
         for mhz in sorted(set(args.mhz), reverse=True):
             for lanes in sorted(set(args.lanes)):
                 for pes in sorted(set(args.pes)):
                     attempted += 1
-                    tag = "q4_f%d_b64_o8%s_sg%s" % (mhz, "_l16" if lanes == 16 else "",
-                                                     "_pe2" if pes == 2 else "")
+                    tag = variant_tag(mhz, lanes, pes)
                     sol = hw / "hls_work/gemm" / tag / "solution"
                     done = run(mhz, lanes, pes, "synth")
                     ii, top, loop, sg_ii, sg_ns = "", "", "", "", ""

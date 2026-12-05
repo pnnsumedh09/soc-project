@@ -45,6 +45,14 @@ python3 -u soc/hw/gemm/sweep_q4.py --mhz 275 300 325 350 --lanes 16 --pes 2
 
 This is synthesis only. Each invocation creates a fresh `pe-sweep-*` directory with source snapshots, hashes, logs and `sweep.csv`. It continues across rejected targets and exits nonzero if any target fails. HLS timing is an estimate; routed timing is a separate requirement.
 
+To re-evaluate saved reports after a checker update, use the current checkout's script:
+
+```sh
+python3 -u soc/hw/gemm/sweep_q4.py --recheck pe-sweep-zoljajcq
+```
+
+This requires no Xilinx tools and writes `sweep_rechecked.csv`, preserving the original CSV, logs and source snapshots. `REPORT_PASS` means the saved II/timing reports meet the checks; it does not claim a new simulation, synthesis run or implementation. The parser accepts exact loop names and flattened names such as `load_shared_quant_tiles_load_shared_quant_blocks`, while rejecting ambiguous matches.
+
 Use `--pes 2` explicitly: the default remains one PE. The existing `soc/build_swiglu_250.sh` is the original one-PE build entry point.
 
 Once a 250 or 300 MHz target is selected, the existing implementation flow can run RTL co-simulation, IP export and Vivado routing:
