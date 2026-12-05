@@ -14,6 +14,8 @@ import xml.etree.ElementTree as ET
 
 from check_q4 import loader_metrics, measure
 
+BLOCK64 = False
+
 CSV_FIELDS = ["MHz", "contexts_per_PE", "PEs", "achieved_II", "top_ns", "compute_ns",
               "swiglu_II", "swiglu_ns", "weight_loader_II", "scale_loader_II",
               "weight_loader_ns", "scale_loader_ns",
@@ -21,8 +23,10 @@ CSV_FIELDS = ["MHz", "contexts_per_PE", "PEs", "achieved_II", "top_ns", "compute
 
 
 def variant_tag(mhz, lanes, pes):
-    return "q4_f%d_b64_o8%s_sg%s" % (mhz, "_l16" if lanes == 16 else "",
+    tag = "q4_f%d_b64_o8%s_sg%s" % (mhz, "_l16" if lanes == 16 else "",
                                     "_pe2" if pes == 2 else "")
+
+    return tag + ("_block64_dualhp" if BLOCK64 else "")
 
 
 def resources(reports):
@@ -78,6 +82,7 @@ def recheck(work):
 
 
 def main():
+    global BLOCK64, measure, loader_metrics
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recheck", type=Path, metavar="RESULTS_DIR",
                         help="re-evaluate existing HLS reports without running Xilinx tools")
@@ -87,7 +92,13 @@ def main():
     parser.add_argument("--lanes", nargs="+", type=int, choices=(8, 16), default=[16],
                         help="accumulator contexts per PE")
     parser.add_argument("--pes", nargs="+", type=int, choices=(1, 2), default=[1])
+    parser.add_argument("--block64", action="store_true", help="Two adjacent blocks per slot, dual HP weights; requires --lanes 16 --pes 1")
     args = parser.parse_args()
+    BLOCK64 = args.block64
+    if BLOCK64:
+        from check_block64 import measure, loader_metrics
+        if args.lanes != [16] or args.pes != [1]:
+            parser.error("--block64 requires --lanes 16 --pes 1 (two block dot units)")
     if args.recheck:
         if args.implement:
             parser.error("--recheck cannot be combined with --implement")
@@ -123,6 +134,7 @@ def main():
         env = dict(os.environ, SOC_GEMM_WEIGHT_BITS="4", SOC_GEMM_HW_BURST="64",
                    SOC_GEMM_HW_OUTSTANDING="8", SOC_GEMM_HW_PART="xczu3eg-sbva484-1-i",
                    SOC_GEMM_LANES=str(lanes), SOC_GEMM_PES=str(pes),
+                   SOC_GEMM_BLOCK64=str(int(BLOCK64)),
                    SOC_GEMM_HW_MHZ=str(mhz), SOC_GEMM_HW_STAGE=stage,
                    SOC_GEMM_BUILD_STAGE="bitstream")
         if stage == "route":

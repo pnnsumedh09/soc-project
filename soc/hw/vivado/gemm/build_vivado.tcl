@@ -58,7 +58,9 @@ if {$bits == 4} { check_q4 [file dirname $report] $mhz }
 set component_stream [open "$ip_repo/component.xml" r]
 set component_text [read $component_stream]
 close $component_stream
-foreach interface {weights scales activation output_r control} {
+set interfaces {weights scales activation output_r control}
+if {$block64} { lappend interfaces weights_b scales_b }
+foreach interface $interfaces {
     if {[string first $interface $component_text] < 0} {
         error "Exported GEMM IP is missing expected interface token '$interface'"
     }
@@ -145,6 +147,9 @@ foreach xbar {weights_xbar scales_xbar activation_xbar output_xbar} {
     create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 $xbar
     set_property -dict [list CONFIG.NUM_SI {1} CONFIG.NUM_MI {1}] [get_bd_cells $xbar]
 }
+if {$block64} {
+    set_property CONFIG.NUM_SI 3 [get_bd_cells activation_xbar]
+}
 create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 reset_0
 # Do not choose a tie-off from the initial IP defaults: validation can infer
 # different reset polarities. Fix the intended configuration and verify it below.
@@ -158,15 +163,33 @@ set_property CONFIG.CONST_VAL {0} [get_bd_cells zero_0]
 
 connect_bd_intf_net [get_bd_intf_pins $ps/M_AXI_HPM0_FPD] [get_bd_intf_pins control_xbar/S00_AXI]
 connect_bd_intf_net [get_bd_intf_pins control_xbar/M00_AXI] [get_bd_intf_pins gemm_0/s_axi_control]
-foreach {port xbar hp_pin} {
-    weights    weights_xbar    S_AXI_HP0_FPD
-    scales     scales_xbar     S_AXI_HP1_FPD
-    activation activation_xbar S_AXI_HP2_FPD
-    output_r   output_xbar     S_AXI_HP3_FPD
-} {
+set ports {
+    weights weights_xbar S00_AXI
+    scales scales_xbar S00_AXI
+    activation activation_xbar S00_AXI
+    output_r output_xbar S00_AXI
+}
+if {$block64} {
+    set ports {
+        weights weights_xbar S00_AXI
+        weights_b scales_xbar S00_AXI
+        activation activation_xbar S00_AXI
+        scales activation_xbar S01_AXI
+        scales_b activation_xbar S02_AXI
+        output_r output_xbar S00_AXI
+    }
+}
+foreach {port xbar si} $ports {
     set pin [get_bd_intf_pins -quiet gemm_0/m_axi_$port]
-    if {[llength $pin] != 1} { error "Missing expected HLS interface m_axi_$port; inspect exported component.xml" }
-    connect_bd_intf_net $pin [get_bd_intf_pins $xbar/S00_AXI]
+    if {[llength $pin] != 1} { error "Missing HLS interface m_axi_$port" }
+    connect_bd_intf_net $pin [get_bd_intf_pins $xbar/$si]
+}
+foreach {xbar hp_pin} {
+    weights_xbar S_AXI_HP0_FPD
+    scales_xbar S_AXI_HP1_FPD
+    activation_xbar S_AXI_HP2_FPD
+    output_xbar S_AXI_HP3_FPD
+} {
     connect_bd_intf_net [get_bd_intf_pins $xbar/M00_AXI] [get_bd_intf_pins $ps/$hp_pin]
 }
 foreach pin {maxihpm0_fpd_aclk saxihp0_fpd_aclk saxihp1_fpd_aclk
@@ -197,12 +220,23 @@ connect_bd_net [get_bd_pins gemm_0/interrupt] [get_bd_pins $ps/pl_ps_irq0]
 assign_bd_address -offset $base -range 64K \
     -target_address_space [get_bd_addr_spaces $ps/Data] \
     [get_bd_addr_segs gemm_0/s_axi_control/Reg] -force
-foreach {port segment} {
-    weights    SAXIGP2/HP0_DDR_LOW
-    scales     SAXIGP3/HP1_DDR_LOW
+set segments {
+    weights SAXIGP2/HP0_DDR_LOW
+    scales SAXIGP3/HP1_DDR_LOW
     activation SAXIGP4/HP2_DDR_LOW
-    output_r   SAXIGP5/HP3_DDR_LOW
-} {
+    output_r SAXIGP5/HP3_DDR_LOW
+}
+if {$block64} {
+    set segments {
+        weights SAXIGP2/HP0_DDR_LOW
+        weights_b SAXIGP3/HP1_DDR_LOW
+        scales SAXIGP4/HP2_DDR_LOW
+        scales_b SAXIGP4/HP2_DDR_LOW
+        activation SAXIGP4/HP2_DDR_LOW
+        output_r SAXIGP5/HP3_DDR_LOW
+    }
+}
+foreach {port segment} $segments {
     assign_bd_address -offset 0x00000000 -range 2G \
         -target_address_space [get_bd_addr_spaces gemm_0/Data_m_axi_$port] \
         [get_bd_addr_segs $ps/$segment] -force

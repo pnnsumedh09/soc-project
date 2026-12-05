@@ -21,7 +21,11 @@ static int bandwidth_on;
 static atomic_uint_fast64_t next_call;
 static _Thread_local uint64_t current_call;
 
-enum { BW_WEIGHTS, BW_SCALES, BW_ACTIVATION, BW_OUTPUT, BW_PORTS };
+enum { BW_WEIGHTS, BW_SCALES, BW_ACTIVATION, BW_OUTPUT,
+#if SOC_GEMM_BLOCK64
+       BW_WEIGHTS_B, BW_SCALES_B,
+#endif
+       BW_PORTS };
 typedef struct {
     uint64_t jobs, elapsed_ns, bytes[BW_PORTS];
 } bandwidth_stats;
@@ -124,18 +128,23 @@ static void metric(const char *event, const char *format, ...) {
 }
 
 static void print_bandwidth(const char *scope, const char *mode, const bandwidth_stats *s) {
+    #if SOC_GEMM_BLOCK64
+    static const char *ports[] = {"m_axi_weights", "m_axi_scales", "m_axi_activation", "m_axi_output_r", "m_axi_weights_b", "m_axi_scales_b"};
+    static const char *paths[] = {"HP0", "HP2", "HP2", "HP3", "HP1", "HP2"};
+#else
     static const char *ports[] = {"m_axi_weights", "m_axi_scales", "m_axi_activation", "m_axi_output_r"};
     static const char *paths[] = {"HP0", "HP1", "HP2", "HP3"};
+#endif
     uint64_t total = 0;
     for (unsigned p = 0; p < BW_PORTS; ++p) {
         total += s->bytes[p];
         metric("PORT_BANDWIDTH", "scope=%s mode=%s port=%s mapped_to=%s direction=%s jobs=%" PRIu64
-               " estimated_payload_bytes=%" PRIu64 " elapsed_ns=%" PRIu64 " effective_GBps=%.6f byte_source=HLS_Q4_L16_model timing=host_start_to_done axi_counters=0",
+               " estimated_payload_bytes=%" PRIu64 " elapsed_ns=%" PRIu64 " effective_GBps=%.6f byte_source=compiled_HLS_payload_model timing=host_start_to_done axi_counters=0",
                scope, mode, ports[p], paths[p], p == BW_OUTPUT ? "write" : "read", s->jobs,
                s->bytes[p], s->elapsed_ns, (double)s->bytes[p] / (double)s->elapsed_ns);
     }
     metric("PORT_BANDWIDTH", "scope=%s mode=%s port=all jobs=%" PRIu64
-           " estimated_payload_bytes=%" PRIu64 " elapsed_ns=%" PRIu64 " effective_GBps=%.6f byte_source=HLS_Q4_L16_model timing=host_start_to_done axi_counters=0",
+           " estimated_payload_bytes=%" PRIu64 " elapsed_ns=%" PRIu64 " effective_GBps=%.6f byte_source=compiled_HLS_payload_model timing=host_start_to_done axi_counters=0",
            scope, mode, s->jobs, total, s->elapsed_ns, (double)total / (double)s->elapsed_ns);
 }
 
@@ -159,6 +168,14 @@ void soc_trace_bandwidth(uint32_t rows, uint32_t blocks, uint32_t columns,
         (uint64_t)columns * blocks * SOC_Q8_0_BLOCK_BYTES,
         (uint64_t)columns * (fused ? rows / 2 : rows) * sizeof(float)
     }};
+#if SOC_GEMM_BLOCK64
+    uint64_t first_blocks = (blocks / 32) * 16 + ((blocks % 32) < 16 ? blocks % 32 : 16);
+    uint64_t second_blocks = blocks - first_blocks;
+    sample.bytes[BW_WEIGHTS] = (uint64_t)rows * tiles * first_blocks * SOC_WEIGHT_QUANT_BYTES;
+    sample.bytes[BW_WEIGHTS_B] = (uint64_t)rows * tiles * second_blocks * SOC_WEIGHT_QUANT_BYTES;
+    sample.bytes[BW_SCALES] = (uint64_t)rows * tiles * first_blocks * 2;
+    sample.bytes[BW_SCALES_B] = (uint64_t)rows * tiles * second_blocks * 2;
+#endif
     pthread_mutex_lock(&bandwidth_lock);
     unsigned mode = (fused ? 2u : 0u) + (columns == 1 ? 0u : 1u);
     bandwidth_stats *sum = &bandwidth[mode];

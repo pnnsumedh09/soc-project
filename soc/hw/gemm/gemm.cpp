@@ -8,6 +8,9 @@ static_assert(SOC_GEMM_HW_MAX_NB <= 256 &&
               "Row and block counters must fit in uint8_t");
 
 #ifdef SOC_GEMM_HW_HOST
+#if SOC_GEMM_BLOCK64
+#include "block64_host_stream.h"
+#else
 #include <queue>
 namespace hls {
 template <typename T>
@@ -23,6 +26,7 @@ private:
     std::queue<T> values;
 };
 }
+#endif
 #else
 #include <hls_stream.h>
 #endif
@@ -142,6 +146,7 @@ q4_reduce_4_to_2:
 }
 #endif
 
+#if !SOC_GEMM_BLOCK64
 static void load_shared_quants(
                  const soc_gemm_word *w_quants,
                  hls::stream<soc_gemm_word> q0_fifo[SOC_GEMM_HW_ROW_TILE],
@@ -242,6 +247,8 @@ load_shared_scale_tiles:
     }
 }
 
+#endif
+
 static void load_shared_activation_tile(
                  const uint8_t *x_native,
                  soc_gemm_word x_words[SOC_GEMM_HW_N_TILE]
@@ -296,6 +303,7 @@ struct shared_output_group {
     shared_output_packet pe[SOC_GEMM_PES];
 };
 
+#if !SOC_GEMM_BLOCK64
 static void compute_shared_groups(
                  hls::stream<soc_gemm_word> q0_fifo[SOC_GEMM_HW_ROW_TILE],
 #if SOC_GEMM_WEIGHT_BITS == 8
@@ -475,6 +483,8 @@ shared_activation_tiles:
     }
 }
 
+#endif
+
 #if SOC_GEMM_WEIGHT_BITS == 4
 // One PE delays gate results until up arrives. Two PEs emit gate/up pairs.
 static void apply_swiglu(hls::stream<shared_output_group> &input,
@@ -556,6 +566,9 @@ write_shared_output_packets:
     }
 }
 
+#if SOC_GEMM_BLOCK64
+#include "gemm_block64.h"
+#else
 static void run_shared_dataflow(
                  const soc_gemm_word *w_quants,
                  const uint16_t *w_scales,
@@ -665,3 +678,5 @@ void soc_gemm_hw(const soc_gemm_word *w_quants,
     run_shared_dataflow(w_quants, w_scales, x_native, y,
                         m, nb, n, fused, status);
 }
+
+#endif

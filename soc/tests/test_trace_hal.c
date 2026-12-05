@@ -6,9 +6,16 @@
 #include <stdio.h>
 #include <string.h>
 
+#if SOC_GEMM_BLOCK64
+enum { expected_writes = 17 };
+#else
+enum { expected_writes = 13 };
+#endif
+
 typedef struct {
     int started, polls, status_reads, valid_reads, writes, timeout, invalid;
     uint32_t kernel_status;
+    uint32_t regs[0x88/4];
     uint64_t tick;
 } mock;
 
@@ -27,6 +34,8 @@ static uint32_t read32(void *ctx, uint32_t reg) {
 static void write32(void *ctx, uint32_t reg, uint32_t value) {
     mock *m = ctx;
     m->writes++;
+    assert(reg < sizeof(m->regs));
+    m->regs[reg/4] = value;
     if (reg == SOC_GEMV_REG_CTRL) { assert(value == SOC_GEMV_START); m->started = 1; }
 }
 static uint64_t now(void *ctx) { mock *m = ctx; return ++m->tick; }
@@ -43,16 +52,21 @@ int main(void) {
     assert(errno == EACCES);
     assert(soc_gemv_hal_run(&hal, &job, 10, &status) == 0);
     assert(status == 0 && m.polls == 2 && m.valid_reads == 2 && m.status_reads == 1);
-    assert(m.writes == 13); // GIE, four addresses, M/NB/N, START.
+    assert(m.writes == expected_writes); // GIE, four addresses, M/NB/N, START.
+#if SOC_GEMM_BLOCK64
+    assert(m.regs[0x70/4] == job.quants && m.regs[0x74/4] == 0);
+    assert(m.regs[0x80/4] == job.scales && m.regs[0x84/4] == 0);
+    assert(m.regs[SOC_GEMV_REG_N/4] == (job.n | 0x40000000u));
+#endif
     const unsigned columns[] = {8, 9, 17};
     for (unsigned i = 0; i < sizeof(columns) / sizeof(columns[0]); ++i) {
         memset(&m, 0, sizeof(m)); job.n = columns[i];
         assert(soc_gemv_hal_run(&hal, &job, 10, &status) == 0);
-        assert(m.polls == 2 && m.valid_reads == 2 && m.status_reads == 1 && m.writes == 13);
+        assert(m.polls == 2 && m.valid_reads == 2 && m.status_reads == 1 && m.writes == expected_writes);
     }
     memset(&m, 0, sizeof(m)); job.n = SOC_SWIGLU_FLAG | 1u;
     assert(soc_gemv_hal_run(&hal, &job, 10, &status) == 0);
-    assert(m.polls == 2 && m.valid_reads == 2 && m.status_reads == 1 && m.writes == 13);
+    assert(m.polls == 2 && m.valid_reads == 2 && m.status_reads == 1 && m.writes == expected_writes);
     job.n = 1;
     memset(&m, 0, sizeof(m)); m.timeout = 1;
     assert(soc_gemv_hal_run(&hal, &job, 3, &status) == -1 && errno == ETIMEDOUT && hal.poisoned);

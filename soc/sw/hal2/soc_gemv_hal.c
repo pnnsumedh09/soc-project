@@ -50,11 +50,19 @@ int soc_gemv_hal_run(soc_gemv_hal *h, const soc_gemv_job *j,
     h->io.write32(h->io.ctx, SOC_GEMV_REG_GIE, 0); /* Polling, no interrupts. */
     address(h, SOC_GEMV_REG_W, j->quants);
     address(h, SOC_GEMV_REG_S, j->scales);
+#if SOC_GEMM_BLOCK64
+    address(h, SOC_GEMV_REG_W_B, j->quants);
+    address(h, SOC_GEMV_REG_S_B, j->scales);
+#endif
     address(h, SOC_GEMV_REG_X, j->x);
     address(h, SOC_GEMV_REG_Y, j->y);
     h->io.write32(h->io.ctx, SOC_GEMV_REG_ROWS, j->rows);
     h->io.write32(h->io.ctx, SOC_GEMV_REG_NB, j->nb);
-    h->io.write32(h->io.ctx, SOC_GEMV_REG_N, j->n);
+    uint32_t command_n = j->n;
+#if SOC_GEMM_BLOCK64
+    command_n |= 0x40000000u;
+#endif
+    h->io.write32(h->io.ctx, SOC_GEMV_REG_N, command_n);
     soc_trace_log("HW_REGISTERS_WRITTEN", "W=0x%llx S=0x%llx X=0x%llx Y=0x%llx M=%u NB=%u N=%u",
                   (unsigned long long)j->quants, (unsigned long long)j->scales,
                   (unsigned long long)j->x, (unsigned long long)j->y, j->rows, j->nb, j->n);

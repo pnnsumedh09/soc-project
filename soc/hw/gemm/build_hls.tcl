@@ -41,7 +41,7 @@ cd [file dirname $work]
 
 open_project -reset [file tail $work]
 set_top soc_gemm_hw
-set flags "-std=c++11 -ffp-contract=off -DSOC_GEMM_WEIGHT_BITS=$bits -DSOC_GEMM_LANES=$lanes -DSOC_GEMM_PES=$pes"
+set flags "-std=c++11 -ffp-contract=off -DSOC_GEMM_WEIGHT_BITS=$bits -DSOC_GEMM_LANES=$lanes -DSOC_GEMM_PES=$pes -DSOC_GEMM_BLOCK64=$block64"
 set design_flags "$flags -I$half_inc"
 add_files "$here/gemm.cpp" -cflags $design_flags
 add_files $half_src -cflags $design_flags
@@ -70,6 +70,17 @@ set_directive_interface -mode m_axi -offset slave -bundle output -depth 1122 \
     -max_read_burst_length 2 -num_read_outstanding 1 \
     -max_write_burst_length 16 -num_write_outstanding 2 \
     -max_widen_bitwidth 32 soc_gemm_hw y
+
+if {$block64} {
+    set_directive_interface -mode m_axi -offset slave -bundle weights_b -depth 4864 \
+        -max_read_burst_length $burst -num_read_outstanding $outstanding \
+        -max_write_burst_length 2 -num_write_outstanding 1 \
+        -max_widen_bitwidth 128 soc_gemm_hw w_quants_hp1
+    set_directive_interface -mode m_axi -offset slave -bundle scales_b -depth 2432 \
+        -max_read_burst_length $burst -num_read_outstanding $outstanding \
+        -max_write_burst_length 2 -num_write_outstanding 1 \
+        -max_widen_bitwidth 128 soc_gemm_hw w_scales_b
+}
 
 csim_design
 if {$stage ne "csim"} {

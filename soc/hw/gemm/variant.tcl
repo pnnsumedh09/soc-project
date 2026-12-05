@@ -14,3 +14,13 @@ set q4_checker [file join [file dirname [file normalize [info script]]] check_q4
 proc check_q4 {reports mhz} {
     puts [exec python3 $::q4_checker $reports $mhz 2>@1]
 }
+
+set block64 [setting SOC_GEMM_BLOCK64 0]
+if {$block64 ni {0 1}} { error "SOC_GEMM_BLOCK64 must be 0 or 1" }
+if {$block64} {
+    if {$bits != 4 || $lanes != 16 || $pes != 1} {
+        error "Block64 requires Q4, 16 lanes, PES=1 (two block dot units)"
+    }
+    append tag "_block64_dualhp"
+    set q4_checker [file join [file dirname [file normalize [info script]]] check_block64.py]
+}

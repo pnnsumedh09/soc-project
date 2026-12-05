@@ -7,6 +7,15 @@
 #include <cstring>
 #include <vector>
 
+static void run_test_kernel(const soc_gemm_word *q, const uint16_t *s,
+        const uint8_t *x, float *y, uint32_t m, uint32_t nb, uint32_t n, uint32_t &status) {
+#if SOC_GEMM_BLOCK64
+    soc_gemm_hw(q, s, x, y, m, nb, n | SOC_GEMM_BLOCK64_FLAG, status, q, s);
+#else
+    soc_gemm_hw(q, s, x, y, m, nb, n, status);
+#endif
+}
+
 static uint32_t rng_state = 0x12345678u;
 static int failures = 0;
 
@@ -171,7 +180,7 @@ static void run_shape(uint32_t m, uint32_t nb, uint32_t n, bool fused = false) {
         expected.resize(expected.size()/2);
     }
     uint32_t status = 0xffffffffu;
-    soc_gemm_hw(w_quants.data(), w_scales.data(), x_native.data(),
+    run_test_kernel(w_quants.data(), w_scales.data(), x_native.data(),
                 output.data() + 1, m, nb, n | (fused ? SOC_SWIGLU_FLAG : 0u), status);
 
     int before = failures;
@@ -209,13 +218,13 @@ static void bad_shapes() {
     std::vector<uint8_t> x(TB_ACTIVATION_DEPTH, 0);
     std::vector<float> y(TB_OUTPUT_DEPTH, 123.0f);
     uint32_t status = 0;
-    soc_gemm_hw(w.data(), s.data(), x.data(), y.data(),
+    run_test_kernel(w.data(), s.data(), x.data(), y.data(),
                 3, 1, SOC_SWIGLU_FLAG | 1u, status);
     if (status != SOC_GEMM_HW_BAD_SHAPE || y[0] != 123.0f) {
         std::fprintf(stderr, "FAIL odd fused row count\n");
         ++failures;
     }
-    soc_gemm_hw(w.data(), s.data(), x.data(), y.data(),
+    run_test_kernel(w.data(), s.data(), x.data(), y.data(),
                 1, 0, 1, status);
     if (status != SOC_GEMM_HW_BAD_SHAPE || y[0] != 123.0f) {
         std::fprintf(stderr, "FAIL bad-shape rejection\n");
@@ -232,7 +241,7 @@ static void bad_scales() {
         for (uint32_t row = 0; row < 2; ++row) {
             s[row] = 0x7c00;
             uint32_t status = 0;
-            soc_gemm_hw(w.data(), s.data(), x.data(), y.data(), 2, 1, n, status);
+            run_test_kernel(w.data(), s.data(), x.data(), y.data(), 2, 1, n, status);
             if (status != SOC_GEMM_HW_BAD_W_SCALE) {
                 std::fprintf(stderr, "FAIL nonfinite weight scale row=%u N=%u\n", row, n);
                 ++failures;
@@ -241,7 +250,7 @@ static void bad_scales() {
         }
         put_half(x.data() + (n - 1) * 34, 0x7c00);
         uint32_t status = 0;
-        soc_gemm_hw(w.data(), s.data(), x.data(), y.data(), 2, 1, n, status);
+        run_test_kernel(w.data(), s.data(), x.data(), y.data(), 2, 1, n, status);
         if (status != SOC_GEMM_HW_BAD_X_SCALE) {
             std::fprintf(stderr, "FAIL nonfinite activation scale N=%u\n", n);
             ++failures;
@@ -251,6 +260,11 @@ static void bad_scales() {
 }
 
 int main() {
+#if SOC_GEMM_BLOCK64 && defined(SOC_GEMM_HW_HOST)
+    uint32_t abi_status = 0;
+    soc_gemm_hw(nullptr, nullptr, nullptr, nullptr, 16, 32, 1, abi_status, nullptr, nullptr);
+    if (abi_status != SOC_GEMM_HW_BAD_SHAPE) ++failures;
+#endif
     const uint32_t shapes[][3] = {
         {1, 1, 1}, {3, 1, 2}, {4, 3, 5},
         {7, 28, 3}, {8, 33, 4}, {5, 152, 2},

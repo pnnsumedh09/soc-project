@@ -18,6 +18,11 @@ typedef ap_uint<128> soc_gemm_word;
 #error "SOC_GEMM_WEIGHT_BITS must be 4 (Q4_0) or 8 (Q8_0)"
 #endif
 
+#ifndef SOC_GEMM_BLOCK64
+#define SOC_GEMM_BLOCK64 0
+#endif
+#define SOC_GEMM_BLOCK64_FLAG 0x40000000u
+
 // Independent outputs share one adder. Revisit each sum after this
 // many slots, preserving its original block order.
 #ifndef SOC_GEMM_LANES
@@ -33,6 +38,10 @@ typedef ap_uint<128> soc_gemm_word;
 #endif
 #if SOC_GEMM_PES == 2 && SOC_GEMM_WEIGHT_BITS != 4
 #error "Two PEs currently require Q4_0 weights"
+#endif
+
+#if SOC_GEMM_BLOCK64 && (SOC_GEMM_WEIGHT_BITS != 4 || SOC_GEMM_PES != 1 || SOC_GEMM_LANES != 16)
+#error "Block64 requires Q4, 16 contexts and one row pipeline"
 #endif
 
 enum {
@@ -61,6 +70,10 @@ void soc_gemm_hw(const soc_gemm_word *w_quants,
                  uint32_t m,
                  uint32_t nb,
                  uint32_t n,
-                 uint32_t &status);
+                 uint32_t &status
+#if SOC_GEMM_BLOCK64
+                 , const soc_gemm_word *w_quants_hp1, const uint16_t *w_scales_b
+#endif
+                 );
 
 #endif

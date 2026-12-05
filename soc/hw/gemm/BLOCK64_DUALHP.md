@@ -1,0 +1,117 @@
+# Block64 dual-HP synthesis experiment
+
+Branch: `gemm-q4-swiglu-block64-dualhp`, based on the two-row-PE branch.
+Enable with `SOC_GEMM_BLOCK64=1`, Q4, LANES=16, PES=1. Here PES=1 means
+one row accumulator pipeline; that pipeline contains TWO 32-element dot units.
+The previous row-parallel designs remain selectable with BLOCK64=0.
+
+## Schedule and memory
+
+- Keep the existing row-major quant and FP16 scale allocations unchanged.
+- Each compute slot consumes adjacent blocks b and b+1 of one row. Preserve
+  independent scales and sequential FP32 additions `(prev + term0) + term1`.
+- Decode rotates 16 rows. Multi-token GEMM rotates 16 columns and reuses each
+  row's weights. An odd last block uses one dot unit.
+- For each group, load 32-block row chunks. HP0 loads blocks 0..15 of each
+  chunk, HP1 loads blocks 16..31, each in contiguous address order.
+- An assembler places both halves and scales into a tile. Compute reads two
+  adjacent block entries per slot. It holds that tile until the chunk finishes.
+- A depth-two Vitis stream-of-blocks supplies ping-pong ownership: one bank
+  can be filled while compute owns the other. This uses the documented Vitis
+  2022.2 `hls_streamofblocks.h` API. No bank is overwritten while in use.
+- Full decode-bank payload is 16 rows * 32 blocks * 18 bytes = 9 KiB; two
+  banks total 18 KiB. This is payload, NOT an HLS BRAM utilization prediction.
+  AXI buffers, activation banks, padding and other storage add resources.
+- Scalar producer FIFOs provide backpressure; freed individual FIFO slots do
+  not select a different row to load. The loader follows the chunk schedule.
+
+| HP port | AXI masters |
+| --- | --- |
+| HP0 | weights |
+| HP1 | weights_b |
+| HP2 | scales, scales_b, activation (3-input SmartConnect) |
+| HP3 | output_r |
+
+Both weight addresses point to the same quant allocation. Both scale addresses
+point to the same scale allocation. The loaders select disjoint block ranges.
+The scale pointers retain the original uint16 interface with burst directives;
+verify inferred scale transfers and HP2 arbitration in RTL before asserting
+full utilization. HP0 and HP1 share physical DDR bandwidth.
+
+For a full decode tile, ideal load and compute work are each 256 slots.
+Startup, burst latency, pipeline drain/refill, arbitration, short tails and tile
+handoffs add overhead. This design does NOT guarantee bubble-free computation,
+2x application speed or a particular clock frequency. Measure these on Mario.
+
+## Software ABI
+
+Original offsets remain unchanged. Additional read-only pointers:
+
+- 0x70/0x74: second weight address (same as 0x10/0x14).
+- 0x80/0x84: second scale address (same as 0x20/0x24).
+- N bit 30: required block64 ABI marker. Bit 31 remains fused SwiGLU.
+
+Build the board application with `-DGGML_SOC_GEMM_BLOCK64=ON` and
+`-DGGML_SOC_GEMM_WEIGHT_BITS=4`. The HAL supplies both aliases and the marker.
+Old software/new hardware and new software/old hardware reject the mismatched
+N command before memory access. Do not change board software for HLS-only runs.
+
+## Validation and commands
+
+Local checks (no Vitis required):
+
+```bash
+bash soc/hw/gemm/test_block64_host.sh
+```
+
+This runs sanitized numerical tests for block64, the previous Q4 one/two-row
+PE variants and Q8; HAL ABI/completion/error tests; report-parser tests.
+The block64 host model uses concurrent threads, bounded FIFOs and exactly two
+owned tile banks. It checks functional ordering/backpressure, not RTL timing
+or DDR behavior. Normal GEMM remains bitwise checked; SwiGLU uses its existing
+tolerance. Vitis C simulation uses the real Vitis libraries instead.
+
+After loading Xilinx 2022.2 on Mario, run synthesis only:
+
+```bash
+python3 -u soc/hw/gemm/sweep_q4.py --block64 --mhz 250 275 300 --lanes 16 --pes 1
+```
+
+The sweep snapshots sources, writes a manifest and retains logs/reports.
+Its CSV PEs=1 denotes row pipelines; block64 has two dot units. Every weight
+loader, scale loader, tile assembler, compute and SwiGLU loop must report II=1,
+and all checked periods must meet the target. Missing reports fail closed.
+A passing HLS estimate is not routed timing closure or measured utilization.
+
+Recheck reports without synthesis:
+
+```bash
+python3 -u soc/hw/gemm/sweep_q4.py --block64 --recheck RESULTS_DIRECTORY --lanes 16 --pes 1
+```
+
+After inspecting synthesis, run RTL co-simulation at a passing target (example
+250 MHz); this does not invoke Vivado implementation:
+
+```bash
+env SOC_GEMM_BLOCK64=1 SOC_GEMM_WEIGHT_BITS=4 SOC_GEMM_LANES=16 SOC_GEMM_PES=1 \
+    SOC_GEMM_HW_MHZ=250 SOC_GEMM_HW_STAGE=cosim \
+    vitis_hls -f soc/hw/gemm/build_hls.tcl
+```
+
+Inspect read burst lengths, independent HP0/HP1 activity, scale arbitration,
+producer/consumer stalls, and total latency. The script currently requires
+passing synthesis before co-simulation/export. No board commands are needed yet.
+
+## Early CPU prefetch is a separate protocol change
+
+This implementation overlaps chunks only after the normal START command.
+It does not read DDR before START or after DONE/IDLE, and does not prefetch a
+future job. A future PREFETCH descriptor can supply stable weight addresses
+and shape while CPU prepares activations. EXECUTE must later identify that
+same descriptor and provide ready activations. We must retain/pin allocations,
+track buffer tags and readiness, and handle cancellation/replacement.
+A next-matrix descriptor queue could extend this across job completion;
+the FPGA cannot infer the next GGML operation from the current registers.
+
+Reference for ownership semantics:
+https://docs.amd.com/r/2022.2-English/ug1399-vitis-hls/Specifying-Arrays-as-Stream-of-Blocks

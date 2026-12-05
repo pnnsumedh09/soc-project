@@ -67,3 +67,11 @@ target_link_libraries(${GGML_CPU_NAME} PRIVATE Threads::Threads)
 
 message(STATUS "SoC GEMM Q${GGML_SOC_GEMM_WEIGHT_BITS}_0 offload enabled for ${GGML_CPU_NAME} "
                "(sources in ${GGML_SOC_DIR})")
+
+option(GGML_SOC_GEMM_BLOCK64 "Use block64 dual-HP hardware ABI" OFF)
+if (GGML_SOC_GEMM_BLOCK64)
+    if (NOT GGML_SOC_GEMM_WEIGHT_BITS STREQUAL "4")
+        message(FATAL_ERROR "Block64 requires Q4 weights")
+    endif()
+    target_compile_definitions(${GGML_CPU_NAME} PRIVATE SOC_GEMM_BLOCK64=1)
+endif()
