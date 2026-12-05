@@ -167,7 +167,7 @@ static void accumulate_block64(hls::stream<block64_terms> &input,
         hls::stream<shared_output_group> &output, block64_slot_count slots) {
 #pragma HLS INLINE off
     float accum[16] = {};
-#pragma HLS ARRAY_PARTITION variable=accum complete
+#pragma HLS BIND_STORAGE variable=accum type=ram_2p impl=lutram latency=1
     uint8_t lane = 0;
 block64_accumulate_slots:
     for (block64_slot_count slot = 0; slot < slots; ++slot) {
@@ -177,9 +177,7 @@ block64_accumulate_slots:
         block64_terms p = input.read();
         float prev = p.first ? 0.0f : accum[lane];
         float first_sum = prev + p.term0;
-#pragma HLS BIND_OP variable=first_sum op=fadd impl=fulldsp latency=5
         float second_sum = first_sum + p.term1;
-#pragma HLS BIND_OP variable=second_sum op=fadd impl=fulldsp latency=5
         float next = p.second ? second_sum : first_sum;
         accum[lane] = next;
         if (p.last) {

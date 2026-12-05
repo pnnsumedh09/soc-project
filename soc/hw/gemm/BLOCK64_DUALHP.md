@@ -156,3 +156,21 @@ The revised host tests pass; no Vitis result is available yet for this revision.
 Block64 also inlines the existing half-to-float helper so the two dot units do
 not rely on a single shared conversion module accepting two calls per cycle.
 The conversion arithmetic itself is unchanged.
+
+## Preserve accumulator memory dependencies
+
+The next report showed dot generation at II=1 / 3.320 ns, but accumulation at
+II=10 / 11.858 ns. The accumulator report retained all sixteen 32-bit registers,
+with conditional update muxes and a distance-1 dependence on the transformed
+`result.pe.value` state. It bound the two additions to one shared fadd instance.
+This does not establish that resource sharing alone caused II=10; sharing can
+also follow from the slower schedule.
+
+The new candidate replaces complete partitioning with a 16 x 32-bit RAM_2P
+LUTRAM, latency 1. The true RAW distance remains 16: one context is read and
+updated per packet, with every context revisited after sixteen packets. No
+false-dependence override is used. The forced fulldsp/latency-5 bindings have
+been removed so scheduling can select the adder implementations and latencies.
+Arithmetic order, context count, dot generation, DDR layout and HP mapping are
+unchanged. Host tests cannot validate memory scheduling directives; inspect
+synthesis and run RTL co-simulation before treating this as a hardware fix.
