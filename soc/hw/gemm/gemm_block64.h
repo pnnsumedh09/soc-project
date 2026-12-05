@@ -111,7 +111,8 @@ static void compute_block64(hls::stream_of_blocks<block64_tile> &tiles,
                 uint8_t lane = 0, local_b = 0;
             block64_compute_slots:
                 for (uint32_t slot = 0; slot < ((count + 1) / 2) * 16; ++slot) {
-#pragma HLS PIPELINE II=1
+// Avoid automatic FRP selection: Vitis 2022.2 crashed during this loop's RTL generation.
+#pragma HLS PIPELINE II=1 style=stp
                     uint32_t row = r + (decode ? lane : 0);
                     uint32_t xl = decode ? 0 : lane;
                     bool active = row < m && xl < cols;

@@ -115,3 +115,17 @@ the FPGA cannot infer the next GGML operation from the current registers.
 
 Reference for ownership semantics:
 https://docs.amd.com/r/2022.2-English/ug1399-vitis-hls/Specifying-Arrays-as-Stream-of-Blocks
+
+## Vitis 2022.2 RTL-generation crash workaround
+
+The first 300 MHz run terminated with signal 11 during RTL generation for
+`block64_compute_slots`, immediately after automatic FRP selection reported
+control fanout 7696. This establishes a compiler crash, not a failed timing
+check or a C-simulation deadlock. The stack trace is still needed to establish
+the underlying compiler fault.
+
+The compute loop now explicitly requests `style=stp` while retaining `II=1`.
+This is a targeted workaround to test, not a verified fix. It leaves arithmetic,
+tile ownership and HP routing unchanged. STP can increase control-fanout timing
+pressure, so synthesis timing and RTL co-simulation remain required. First retry
+only 300 MHz and preserve the original `hs_err_pid838540.log` and synthesis log.
