@@ -62,6 +62,8 @@ int soc_gemv_hal_run(soc_gemv_hal *h, const soc_gemv_job *j,
                   (unsigned long long)j->x, (unsigned long long)j->y, j->rows, j->nb, j->n);
     h->io.to_device(h->io.ctx);
     soc_trace_log("HW_START_REQUEST", "next=write_start_and_poll timing_window_has_no_prints=1");
+    soc_poll_profile profile;
+    soc_poll_profile_begin(&profile);
     uint64_t start = h->io.now_ns(h->io.ctx);
     h->io.write32(h->io.ctx, SOC_GEMV_REG_CTRL, SOC_GEMV_START);
     int done = 0;
@@ -79,6 +81,7 @@ int soc_gemv_hal_run(soc_gemv_hal *h, const soc_gemv_job *j,
         }
     }
     uint64_t elapsed_ns = h->io.now_ns(h->io.ctx) - start;
+    soc_poll_profile_end(&profile, j->rows, j->nb, j->n, polls, elapsed_ns, timed_out);
     // Emit stored observations after the timing window; no extra AXI register reads.
     soc_trace_log("HW_START_WRITTEN", "offset=0x00 value=0x01 deferred_log=1");
     soc_trace_log("HW_FIRST_POLL", "ctrl=0x%08x idle=%u done=%u start=%u deferred_log=1", first_ctrl,

@@ -1,3 +1,4 @@
+#define _GNU_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
 #include "soc_trace.h"
 #include "soc_gemv.h"
@@ -11,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -18,6 +20,8 @@ static pthread_once_t trace_once = PTHREAD_ONCE_INIT;
 static pthread_once_t build_once = PTHREAD_ONCE_INIT;
 static int trace_on;
 static int bandwidth_on;
+static int poll_profile_on;
+static atomic_uint_fast64_t next_profile_job;
 static atomic_uint_fast64_t next_call;
 static _Thread_local uint64_t current_call;
 
@@ -34,6 +38,8 @@ static void trace_init(void) {
     trace_on = !value || strcmp(value, "0") != 0;
     value = getenv("SOC_GEMV_BANDWIDTH");
     bandwidth_on = !value || strcmp(value, "0") != 0;
+    value = getenv("SOC_GEMV_PROFILE");
+    poll_profile_on = value && value[0] && strcmp(value, "0") != 0;
     if (bandwidth_on) atexit(print_bandwidth_summary);
 }
 
@@ -120,6 +126,72 @@ static void metric(const char *event, const char *format, ...) {
     va_start(args, format);
     emit(event, -1, format, args);
     va_end(args);
+    errno = saved;
+}
+
+static int profile_clock(clockid_t clock_id, uint64_t *ns) {
+    struct timespec ts;
+    if (clock_gettime(clock_id, &ts)) return errno;
+    *ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    return 0;
+}
+
+static int profile_switches(soc_poll_profile *s) {
+#if defined(__linux__) && defined(RUSAGE_THREAD)
+    struct rusage usage;
+    if (getrusage(RUSAGE_THREAD, &usage)) return errno;
+    s->voluntary = usage.ru_nvcsw;
+    s->involuntary = usage.ru_nivcsw;
+    return 0;
+#else
+    (void)s;
+    return ENOTSUP;
+#endif
+}
+
+void soc_poll_profile_begin(soc_poll_profile *s) {
+    int saved = errno;
+    (void)soc_trace_enabled();
+    memset(s, 0, sizeof(*s));
+    if (poll_profile_on) {
+        s->enabled = 1;
+        s->job = atomic_fetch_add_explicit(&next_profile_job, 1, memory_order_relaxed) + 1;
+        s->switches_error = profile_switches(s);
+        s->cpu_error = profile_clock(CLOCK_THREAD_CPUTIME_ID, &s->cpu_ns);
+        s->wall_error = profile_clock(CLOCK_MONOTONIC, &s->wall_ns);
+    }
+    errno = saved;
+}
+
+void soc_poll_profile_end(const soc_poll_profile *s, uint32_t rows,
+                          uint32_t blocks, uint32_t wire_n,
+                          uint64_t polls, uint64_t start_to_done_ns, int timed_out) {
+    if (!s->enabled) return;
+    int saved = errno;
+    soc_poll_profile end = {0};
+    end.wall_error = profile_clock(CLOCK_MONOTONIC, &end.wall_ns);
+    end.cpu_error = profile_clock(CLOCK_THREAD_CPUTIME_ID, &end.cpu_ns);
+    end.switches_error = profile_switches(&end);
+    int wall_error = s->wall_error ? s->wall_error : end.wall_error;
+    int cpu_error = s->cpu_error ? s->cpu_error : end.cpu_error;
+    int switches_error = s->switches_error ? s->switches_error : end.switches_error;
+    uint64_t wall = wall_error ? 0 : end.wall_ns - s->wall_ns;
+    uint64_t cpu = cpu_error ? 0 : end.cpu_ns - s->cpu_ns;
+    // The CPU clock brackets the wall clock. Keep small negative differences
+    // visible; this estimate is not an FPGA cycle count or exact off-CPU time.
+    int64_t gap = wall_error || cpu_error ? 0 : (int64_t)wall - (int64_t)cpu;
+    metric("POLL_PROFILE", "job=%" PRIu64 " M=%u blocks=%u N=%u fused=%u compute_order=%u"
+           " completion=%s polls=%" PRIu64 " start_to_done_ns=%" PRIu64
+           " wall_ns=%" PRIu64 " thread_cpu_ns=%" PRIu64 " wall_minus_cpu_ns=%" PRId64
+           " voluntary_csw=%" PRId64 " involuntary_csw=%" PRId64
+           " wall_errno=%d cpu_errno=%d csw_errno=%d",
+           s->job, rows, blocks, wire_n & 0x3fffffffu,
+           (wire_n >> 31) & 1u, (wire_n >> 30) & 1u,
+           timed_out ? "timeout" : "done", polls, start_to_done_ns,
+           wall, cpu, gap,
+           switches_error ? 0 : end.voluntary - s->voluntary,
+           switches_error ? 0 : end.involuntary - s->involuntary,
+           wall_error, cpu_error, switches_error);
     errno = saved;
 }
 
