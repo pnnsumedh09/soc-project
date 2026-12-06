@@ -7,6 +7,7 @@
 #include "ggml.h"
 #include "unary-ops.h"
 #include "vec.h"
+#include "soc-attn-profile.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -8812,12 +8813,15 @@ void ggml_compute_forward_top_k(
     }
 }
 
-static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
+template<bool profile>
+static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
         const ggml_compute_params * params,
         ggml_tensor * dst,
         int ir0, int ir1,
         int64_t ic_start, int64_t ic_end,
-        float * partials, int64_t partial_stride) {
+        float * partials, int64_t partial_stride,
+        soc_attn_profile_sample<profile> & timing) {
+    using phase = soc_attn_profile_sample<profile>;
 
     const bool write_partials = (partials != nullptr);
     const ggml_tensor * q     = dst->src[0];
@@ -8942,18 +8946,22 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
         for (int64_t ic = ic_start; ic < ic_end; ++ic) {
             const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[ic]) : 0.0f;
             if (mv == -INFINITY) {
+                timing.skip(true);
                 continue;
             }
 
             const int64_t ik1 = rows ? rows[ic] : ic;
             if (ik1 < 0) {
+                timing.skip(false);
                 continue;
             }
 
+            timing.begin_pair();
             float s; // KQ value
 
             const char * k_data = (const char *) k->data + (ik1*nbk1 + ik2*nbk2 + ik3*nbk3);
             kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
+            timing.mark(phase::kq);
 
             s = s*scale; // scale KQ value
 
@@ -8975,12 +8983,14 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
                     // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
                     M = s;
                     ms = expf(Mold - M);
+                    timing.mark(phase::softmax);
 
                     // V = V*expf(Mold - M)
                     ggml_vec_scale_f16(DV, VKQ16, ms);
                 } else {
                     // no new maximum, ms == 1.0f, vs != 1.0f
                     vs = expf(s - M);
+                    timing.mark(phase::softmax);
                 }
 
                 // V += v*expf(s - M)
@@ -8990,12 +9000,14 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
                     // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
                     M = s;
                     ms = expf(Mold - M);
+                    timing.mark(phase::softmax);
 
                     // V = V*expf(Mold - M)
                     ggml_vec_scale_f32(DV, VKQ32, ms);
                 } else {
                     // no new maximum, ms == 1.0f, vs != 1.0f
                     vs = expf(s - M);
+                    timing.mark(phase::softmax);
                 }
 
                 // V += v*expf(s - M)
@@ -9008,6 +9020,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
                 }
             }
 
+            timing.mark(phase::value);
             S = S*ms + vs; // scale and increment sum with partial sum
         }
 
@@ -9055,6 +9068,21 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
             // permute(0, 2, 1, 3)
             memcpy((char *) dst->data + (i3*ne2*ne1 + i2 + i1*ne1)*nb1, VKQ32, nb1);
         }
+    }
+}
+
+static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
+        const ggml_compute_params * params,
+        ggml_tensor * dst,
+        int ir0, int ir1,
+        int64_t ic_start, int64_t ic_end,
+        float * partials, int64_t partial_stride,
+        soc_attn_profile_sample<true> * timing) {
+    if (timing) {
+        ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl<true>(params, dst, ir0, ir1, ic_start, ic_end, partials, partial_stride, *timing);
+    } else {
+        soc_attn_profile_sample<false> disabled;
+        ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl<false>(params, dst, ir0, ir1, ic_start, ic_end, partials, partial_stride, disabled);
     }
 }
 
@@ -9428,7 +9456,8 @@ static void ggml_flash_attn_ext_reduce_partials(
 
 static void ggml_compute_forward_flash_attn_ext_f16(
         const ggml_compute_params * params,
-        ggml_tensor * dst) {
+        ggml_tensor * dst,
+        soc_attn_profile_sample<true> * timing = nullptr) {
 
     const ggml_tensor * q     = dst->src[0];
     const ggml_tensor * k     = dst->src[1];
@@ -9498,7 +9527,7 @@ static void ggml_compute_forward_flash_attn_ext_f16(
             for (int64_t q_head = 0; q_head < neq2; q_head++) {
                 ggml_compute_forward_flash_attn_ext_f16_one_chunk(
                     params, dst, q_head, q_head + 1, ic_start, ic_end,
-                    chunk_partials, partial_stride);
+                    chunk_partials, partial_stride, timing);
             }
         } else {
             for (int64_t q_head = 0; q_head < neq2; q_head++) {
@@ -9558,7 +9587,7 @@ static void ggml_compute_forward_flash_attn_ext_f16(
             if (use_tiled) {
                 ggml_compute_forward_flash_attn_ext_tiled(params, dst, ir0, ir1);
             } else {
-                ggml_compute_forward_flash_attn_ext_f16_one_chunk(params, dst, ir0, ir1, 0, n_kv_cols, nullptr, 0);
+                ggml_compute_forward_flash_attn_ext_f16_one_chunk(params, dst, ir0, ir1, 0, n_kv_cols, nullptr, 0, timing);
             }
 
             current_chunk = ggml_threadpool_chunk_add(params->threadpool, 1);
@@ -9575,7 +9604,19 @@ void ggml_compute_forward_flash_attn_ext(
         case GGML_PREC_BF16:
             {
                 // uses F32 accumulators
-                ggml_compute_forward_flash_attn_ext_f16(params, dst);
+#ifdef GGML_SOC_GEMV
+                const ggml_tensor * q = dst->src[0];
+                if (params->nth == 1 && q->ne[1] == 1 && q->ne[3] == 1 && soc_attn_profile_enabled()) {
+                    soc_attn_profile_sample<true> timing;
+                    ggml_compute_forward_flash_attn_ext_f16(params, dst, &timing);
+                    const ggml_tensor * k = dst->src[1], * v = dst->src[2];
+                    timing.finish(dst->name, ggml_type_name(k->type), ggml_type_name(v->type),
+                                  q->ne[2], k->ne[0], v->ne[0], dst->src[5] ? dst->src[5]->ne[0] : k->ne[1]);
+                } else
+#endif
+                {
+                    ggml_compute_forward_flash_attn_ext_f16(params, dst);
+                }
             } break;
         default:
             {
