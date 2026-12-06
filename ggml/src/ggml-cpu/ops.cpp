@@ -8,6 +8,7 @@
 #include "unary-ops.h"
 #include "vec.h"
 #include "soc-attn-profile.h"
+#include "soc-neon-kq.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -8893,7 +8894,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
 
     ggml_type         const k_vec_dot_type = ggml_get_type_traits_cpu(k->type)->vec_dot_type;
     ggml_from_float_t const q_to_vec_dot   = ggml_get_type_traits_cpu(k_vec_dot_type)->from_float;
-    ggml_vec_dot_t    const kq_vec_dot     = ggml_get_type_traits_cpu(k->type)->vec_dot;
+    ggml_vec_dot_t    const kq_vec_dot     = soc_select_kq_dot(k->type, ggml_get_type_traits_cpu(k->type)->vec_dot);
     ggml_to_float_t   const v_to_float     = ggml_get_type_traits(v->type)->to_float;
 
     GGML_ASSERT((                            q_to_vec_dot) && "fattn: unsupported K-type");
