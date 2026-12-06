@@ -68,11 +68,22 @@ typedef struct soc_q8r_mat {
     size_t    quants_bytes;  /* rounded up to SOC_REPACK_ALIGN                 */
     size_t    scales_bytes;  /* rounded up to SOC_REPACK_ALIGN                 */
     void     *host_mem;      /* owning pointer if allocated by alloc_host      */
+    int       block64_layout; /* two padded, contiguous half streams           */
 } soc_q8r_mat;
 
 /* Sizes of the two arrays, each rounded up to SOC_REPACK_ALIGN. 0 on overflow. */
 size_t soc_q8r_quants_bytes(uint32_t rows, uint32_t nb);
 size_t soc_q8r_scales_bytes(uint32_t rows, uint32_t nb);
+
+/* Block64 experiment: each half stores 16 rows x 16 blocks per chunk. */
+size_t soc_q8r_block64_half_blocks(uint32_t rows, uint32_t nb);
+size_t soc_q8r_block64_quants_bytes(uint32_t rows, uint32_t nb);
+size_t soc_q8r_block64_scales_bytes(uint32_t rows, uint32_t nb);
+size_t soc_q8r_block64_index(uint32_t rows, uint32_t nb,
+                            uint32_t row, uint32_t block);
+int soc_q8r_prepare_block64(soc_q8r_mat *m, size_t quants_bytes,
+                           size_t scales_bytes);
+int soc_q8r_pack_block64_row(soc_q8r_mat *m, uint32_t row, const void *src_row);
 
 /*
  * Repack native Q8_0 rows into (quants, scales).

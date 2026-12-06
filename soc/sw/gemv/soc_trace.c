@@ -169,12 +169,20 @@ void soc_trace_bandwidth(uint32_t rows, uint32_t blocks, uint32_t columns,
         (uint64_t)columns * (fused ? rows / 2 : rows) * sizeof(float)
     }};
 #if SOC_GEMM_BLOCK64
-    uint64_t first_blocks = (blocks / 32) * 16 + ((blocks % 32) < 16 ? blocks % 32 : 16);
-    uint64_t second_blocks = blocks - first_blocks;
-    sample.bytes[BW_WEIGHTS] = (uint64_t)rows * tiles * first_blocks * SOC_WEIGHT_QUANT_BYTES;
-    sample.bytes[BW_WEIGHTS_B] = (uint64_t)rows * tiles * second_blocks * SOC_WEIGHT_QUANT_BYTES;
-    sample.bytes[BW_SCALES] = (uint64_t)rows * tiles * first_blocks * 2;
-    sample.bytes[BW_SCALES_B] = (uint64_t)rows * tiles * second_blocks * 2;
+    uint64_t first_blocks, second_blocks;
+    if (columns == 1) {
+        // Decode reads both complete padded half streams from DDR.
+        first_blocks = second_blocks = soc_q8r_block64_half_blocks(rows, blocks);
+    } else {
+        // GEMM skips padded blocks in the conditional indexed loader.
+        first_blocks = (uint64_t)rows * tiles *
+                       ((blocks / 32) * 16 + ((blocks % 32) < 16 ? blocks % 32 : 16));
+        second_blocks = (uint64_t)rows * tiles * blocks - first_blocks;
+    }
+    sample.bytes[BW_WEIGHTS] = first_blocks * SOC_WEIGHT_QUANT_BYTES;
+    sample.bytes[BW_WEIGHTS_B] = second_blocks * SOC_WEIGHT_QUANT_BYTES;
+    sample.bytes[BW_SCALES] = first_blocks * 2;
+    sample.bytes[BW_SCALES_B] = second_blocks * 2;
 #endif
     pthread_mutex_lock(&bandwidth_lock);
     unsigned mode = (fused ? 2u : 0u) + (columns == 1 ? 0u : 1u);

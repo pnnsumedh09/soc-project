@@ -27,8 +27,14 @@ int soc_gemv_hal_run(soc_gemv_hal *h, const soc_gemv_job *j,
         return soc_trace_fail("HAL_SHAPE_ERROR", EINVAL, "M=%u max_M=%u blocks=%u max_blocks=%u N=%u max_N=%u",
                               j->rows, SOC_GEMV_MAX_ROWS, j->nb, SOC_GEMV_MAX_NB, columns, SOC_GEMV_MAX_N);
     uint64_t a[] = {j->quants, j->scales, j->x, j->y};
-    uint64_t n[] = {(uint64_t)j->rows * j->nb * SOC_WEIGHT_QUANT_BYTES,
+    uint64_t n[] = {
+#if SOC_GEMM_BLOCK64
+                    soc_q8r_block64_quants_bytes(j->rows, j->nb),
+                    soc_q8r_block64_scales_bytes(j->rows, j->nb),
+#else
+                    (uint64_t)j->rows * j->nb * SOC_WEIGHT_QUANT_BYTES,
                     (uint64_t)j->rows * j->nb * 2,
+#endif
                     (uint64_t)columns * j->nb * 34,
                     (uint64_t)columns * (fused ? j->rows / 2 : j->rows) * 4};
     const unsigned align[] = {16, 2, 1, 4};
@@ -51,8 +57,9 @@ int soc_gemv_hal_run(soc_gemv_hal *h, const soc_gemv_job *j,
     address(h, SOC_GEMV_REG_W, j->quants);
     address(h, SOC_GEMV_REG_S, j->scales);
 #if SOC_GEMM_BLOCK64
-    address(h, SOC_GEMV_REG_W_B, j->quants);
-    address(h, SOC_GEMV_REG_S_B, j->scales);
+    uint64_t half_blocks = soc_q8r_block64_half_blocks(j->rows, j->nb);
+    address(h, SOC_GEMV_REG_W_B, j->quants + half_blocks * SOC_WEIGHT_QUANT_BYTES);
+    address(h, SOC_GEMV_REG_S_B, j->scales + half_blocks * sizeof(uint16_t));
 #endif
     address(h, SOC_GEMV_REG_X, j->x);
     address(h, SOC_GEMV_REG_Y, j->y);

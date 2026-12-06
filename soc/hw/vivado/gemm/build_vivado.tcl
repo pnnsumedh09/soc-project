@@ -302,7 +302,7 @@ set_property top soc_gemm_wrapper [current_fileset]
 update_compile_order -fileset sources_1
 if {$bits == 4 && $mhz >= 250} {
     set_property STEPS.SYNTH_DESIGN.ARGS.RETIMING true [get_runs synth_1]
-    set_property strategy Performance_ExplorePostRoutePhysOpt [get_runs impl_1]
+    set_property strategy Performance_ExtraTimingOpt [get_runs impl_1]
 }
 launch_runs impl_1 -to_step write_bitstream -jobs $jobs
 wait_on_run impl_1

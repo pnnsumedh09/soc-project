@@ -11,7 +11,26 @@
 static void run_test_kernel(const soc_gemm_word *q, const uint16_t *s,
         const uint8_t *x, float *y, uint32_t m, uint32_t nb, uint32_t n, uint32_t &status) {
 #if SOC_GEMM_BLOCK64
-    soc_gemm_hw(q, s, x, y, m, nb, n | SOC_GEMM_BLOCK64_FLAG, status, q, s);
+    if (!m || !nb) {
+        soc_gemm_hw(q, s, x, y, m, nb, n | SOC_GEMM_BLOCK64_FLAG, status, q, s);
+        return;
+    }
+    size_t chunks = ((size_t)nb + 31) / 32;
+    size_t half = (((size_t)m + 15) / 16) * chunks * 256;
+    std::vector<soc_gemm_word> split_q(std::max<size_t>(2 * half, 2 * 4864), 0);
+    std::vector<uint16_t> split_s(std::max<size_t>(2 * half, 2 * 2432), 0);
+    for (uint32_t row = 0; row < m; ++row) {
+        for (uint32_t block = 0; block < nb; ++block) {
+            size_t i = ((size_t)(block % 32) / 16) * half +
+                       (((size_t)row / 16) * chunks + block / 32) * 256 +
+                       (row % 16) * 16 + block % 16;
+            split_q[i] = q[(size_t)row * nb + block];
+            split_s[i] = s[(size_t)row * nb + block];
+        }
+    }
+    soc_gemm_hw(split_q.data(), split_s.data(), x, y, m, nb,
+                n | SOC_GEMM_BLOCK64_FLAG, status,
+                split_q.data() + half, split_s.data() + half);
 #else
     soc_gemm_hw(q, s, x, y, m, nb, n, status);
 #endif

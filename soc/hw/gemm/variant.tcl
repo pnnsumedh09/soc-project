@@ -21,6 +21,6 @@ if {$block64} {
     if {$bits != 4 || $lanes != 16 || $pes != 1} {
         error "Block64 requires Q4, 16 lanes, PES=1 (two block dot units)"
     }
-    append tag "_block64_dualhp"
+    append tag "_block64_dualhp_contig"
     set q4_checker [file join [file dirname [file normalize [info script]]] check_block64.py]
 }

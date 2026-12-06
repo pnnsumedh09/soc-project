@@ -210,6 +210,13 @@ static int repack_into(slot_t *s)
     soc_trace_log("WEIGHT_REPACK_BEGIN", "weight=%p rows=%u blocks=%u", s->w, s->rows, s->nb);
     uint64_t t0 = now_ns();
     int rc = 0;
+#if SOC_GEMM_BLOCK64
+    for (uint32_t r = 0; r < s->rows && rc == 0; ++r) {
+        const unsigned char *base = (const unsigned char *)((s->up && (r & 1u)) ? s->up : s->w);
+        uint32_t src_row = s->up ? r / 2 : r;
+        rc = soc_q8r_pack_block64_row(&s->mat, r, base + (size_t)src_row * s->stride);
+    }
+#else
     if (s->up) {
         for (uint32_t r = 0; r < s->rows && rc == 0; ++r) {
             const unsigned char *base = (r & 1u) ? s->up : s->w;
@@ -220,10 +227,11 @@ static int repack_into(slot_t *s)
     } else {
         rc = soc_q8r_from_q8_0(&s->mat, s->w, s->stride);
     }
+#endif
     g_st.repack_ns += now_ns() - t0;
     if (rc == 0) {
-        size_t qb = soc_q8r_quants_bytes(s->rows, s->nb);
-        size_t sb = soc_q8r_scales_bytes(s->rows, s->nb);
+        size_t qb = s->mat.quants_bytes;
+        size_t sb = s->mat.scales_bytes;
         soc_trace_log("WEIGHT_SYNC_BEGIN", "quant_bytes=%zu scale_bytes=%zu", qb, sb);
         if (g_be->sync_to_device(s->q_handle, qb) != 0 ||
             g_be->sync_to_device(s->s_handle, sb) != 0) {
@@ -246,8 +254,13 @@ static int repack_into(slot_t *s)
  * is marked CPU-only so we do not retry every token. */
 static void fill_slot(slot_t *s)
 {
+#if SOC_GEMM_BLOCK64
+    size_t qb = soc_q8r_block64_quants_bytes(s->rows, s->nb);
+    size_t sb = soc_q8r_block64_scales_bytes(s->rows, s->nb);
+#else
     size_t qb = soc_q8r_quants_bytes(s->rows, s->nb);
     size_t sb = soc_q8r_scales_bytes(s->rows, s->nb);
+#endif
     void *qcpu = NULL, *scpu = NULL;
     const char *failed = NULL;
     soc_trace_log("CACHE_MISS", "weight=%p rows=%u blocks=%u quant_bytes=%zu scale_bytes=%zu", s->w, s->rows, s->nb, qb, sb);
@@ -256,6 +269,9 @@ static void fill_slot(slot_t *s)
     else if (g_be->alloc(qb, &qcpu, &s->q_dev, &s->q_handle) != 0) failed = "allocate_weight_quants";
     else if (g_be->alloc(sb, &scpu, &s->s_dev, &s->s_handle) != 0) failed = "allocate_weight_scales";
     else if (soc_q8r_init(&s->mat, s->rows, s->nb, qcpu, qb, scpu, sb) != 0) failed = "initialize_repacked_matrix";
+#if SOC_GEMM_BLOCK64
+    else if (soc_q8r_prepare_block64(&s->mat, qb, sb) != 0) failed = "initialize_block64_layout";
+#endif
     else if (repack_into(s) != 0) failed = "repack_or_sync_weights";
     if (failed) {
         soc_trace_fail("CACHE_ERROR", errno, "stage=%s weight=%p action=mark_CPU_ONLY", failed, s->w);

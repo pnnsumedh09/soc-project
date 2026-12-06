@@ -11,56 +11,60 @@ struct block64_pair {
 };
 typedef block64_pair block64_tile[16][16];
 
-// The ports read separate contiguous 16-block halves of each 32-block chunk.
-// Both pointers address the same row-major allocation.
+// The ports address separate halves of the padded row-group/chunk layout.
+// Decode consumes each half as one contiguous stream; GEMM revisits rows.
 template<int Half>
 static void load_block64_weights(const soc_gemm_word *weights,
         hls::stream<soc_gemm_word> &out, uint32_t m, uint32_t nb, uint32_t n) {
 #pragma HLS INLINE off
-    uint32_t rows = n == 1 ? 16 : 1;
-    for (uint32_t t = 0; t < (n + 15) / 16; ++t)
-        for (uint32_t r = 0; r < m; r += rows)
-            for (uint32_t base = 0; base < nb; base += 32)
-                for (uint32_t lane = 0; lane < rows && r + lane < m; ++lane) {
-                    uint32_t first = base + Half * 16;
-                    uint32_t valid = first < nb ? nb - first : 0;
-                    if (valid > 16) valid = 16;
-                    uint32_t address = (r + lane) * nb + first;
-                block64_weight_beats:
-                    for (uint32_t j = 0; j < valid; ++j) {
+    uint32_t chunks = (nb + 31) / 32;
+    if (n == 1) {
+        uint32_t entries = ((m + 15) / 16) * chunks * 256;
+    block64_weight_beats:
+        for (uint32_t i = 0; i < entries; ++i) {
 #pragma HLS PIPELINE II=1
-                        out.write(weights[address + j]);
-                    }
-                    for (uint32_t j = valid; j < 16; ++j) {
+            out.write(weights[i]);
+        }
+    } else {
+        for (uint32_t t = 0; t < (n + 15) / 16; ++t)
+        for (uint32_t r = 0; r < m; ++r)
+            for (uint32_t base = 0; base < nb; base += 32) {
+            block64_weight_gemm_beats:
+                for (uint32_t j = 0; j < 16; ++j) {
 #pragma HLS PIPELINE II=1
-                        out.write(soc_gemm_word(0));
-                    }
+                    uint32_t b = base + Half * 16 + j;
+                    uint32_t address = ((r / 16 * chunks + base / 32) * 16 + r % 16) * 16 + j;
+                    out.write(b < nb ? weights[address] : soc_gemm_word(0));
                 }
+            }
+    }
 }
 
 template<int Half>
 static void load_block64_scales(const uint16_t *scales,
         hls::stream<uint16_t> &out, uint32_t m, uint32_t nb, uint32_t n) {
 #pragma HLS INLINE off
-    uint32_t rows = n == 1 ? 16 : 1;
-    for (uint32_t t = 0; t < (n + 15) / 16; ++t)
-        for (uint32_t r = 0; r < m; r += rows)
-            for (uint32_t base = 0; base < nb; base += 32)
-                for (uint32_t lane = 0; lane < rows && r + lane < m; ++lane) {
-                    uint32_t first = base + Half * 16;
-                    uint32_t valid = first < nb ? nb - first : 0;
-                    if (valid > 16) valid = 16;
-                    uint32_t address = (r + lane) * nb + first;
-                block64_scale_beats:
-                    for (uint32_t j = 0; j < valid; ++j) {
+    uint32_t chunks = (nb + 31) / 32;
+    if (n == 1) {
+        uint32_t entries = ((m + 15) / 16) * chunks * 256;
+    block64_scale_beats:
+        for (uint32_t i = 0; i < entries; ++i) {
 #pragma HLS PIPELINE II=1
-                        out.write(scales[address + j]);
-                    }
-                    for (uint32_t j = valid; j < 16; ++j) {
+            out.write(scales[i]);
+        }
+    } else {
+        for (uint32_t t = 0; t < (n + 15) / 16; ++t)
+        for (uint32_t r = 0; r < m; ++r)
+            for (uint32_t base = 0; base < nb; base += 32) {
+            block64_scale_gemm_beats:
+                for (uint32_t j = 0; j < 16; ++j) {
 #pragma HLS PIPELINE II=1
-                        out.write(uint16_t(0));
-                    }
+                    uint32_t b = base + Half * 16 + j;
+                    uint32_t address = ((r / 16 * chunks + base / 32) * 16 + r % 16) * 16 + j;
+                    out.write(b < nb ? scales[address] : uint16_t(0));
                 }
+            }
+    }
 }
 
 static void assemble_block64(hls::stream<soc_gemm_word> &q0,
@@ -73,7 +77,7 @@ static void assemble_block64(hls::stream<soc_gemm_word> &q0,
         for (uint32_t r = 0; r < m; r += rows)
             for (uint32_t base = 0; base < nb; base += 32) {
                 hls::write_lock<block64_tile> tile(tiles);
-                for (uint32_t lane = 0; lane < rows && r + lane < m; ++lane) {
+                for (uint32_t lane = 0; lane < rows; ++lane) {
                 block64_assemble_beats:
                     for (uint32_t j = 0; j < 16; ++j) {
 #pragma HLS PIPELINE II=1

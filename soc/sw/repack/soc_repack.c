@@ -50,6 +50,72 @@ size_t soc_q8r_scales_bytes(uint32_t rows, uint32_t nb)
     return n ? align_up(n) : 0;
 }
 
+size_t soc_q8r_block64_half_blocks(uint32_t rows, uint32_t nb)
+{
+    if (!rows || !nb) return 0;
+    size_t groups = ((size_t)rows + 15) / 16;
+    size_t chunks = ((size_t)nb + 31) / 32;
+    if (groups > SIZE_MAX / chunks / 256) return 0;
+    return groups * chunks * 256;
+}
+
+static size_t block64_bytes(uint32_t rows, uint32_t nb, size_t unit)
+{
+    size_t half = soc_q8r_block64_half_blocks(rows, nb);
+    if (!half || half > SIZE_MAX / 2 / unit) return 0;
+    return align_up(2 * half * unit);
+}
+
+size_t soc_q8r_block64_quants_bytes(uint32_t rows, uint32_t nb)
+{
+    return block64_bytes(rows, nb, SOC_WEIGHT_QUANT_BYTES);
+}
+
+size_t soc_q8r_block64_scales_bytes(uint32_t rows, uint32_t nb)
+{
+    return block64_bytes(rows, nb, sizeof(uint16_t));
+}
+
+size_t soc_q8r_block64_index(uint32_t rows, uint32_t nb,
+                            uint32_t row, uint32_t block)
+{
+    size_t half = soc_q8r_block64_half_blocks(rows, nb);
+    size_t chunks = ((size_t)nb + 31) / 32;
+    return ((block % 32) / 16) * half +
+           (((size_t)row / 16) * chunks + block / 32) * 256 +
+           (row % 16) * 16 + block % 16;
+}
+
+int soc_q8r_prepare_block64(soc_q8r_mat *m, size_t quants_bytes,
+                           size_t scales_bytes)
+{
+    if (!m || !m->quants || !m->scales ||
+        quants_bytes != soc_q8r_block64_quants_bytes(m->rows, m->nb) ||
+        scales_bytes != soc_q8r_block64_scales_bytes(m->rows, m->nb))
+        return fail_einval();
+    m->quants_bytes = quants_bytes;
+    m->scales_bytes = scales_bytes;
+    m->block64_layout = 1;
+    memset(m->quants, 0, quants_bytes);
+    memset(m->scales, 0, scales_bytes);
+    return 0;
+}
+
+int soc_q8r_pack_block64_row(soc_q8r_mat *m, uint32_t row, const void *src_row)
+{
+    if (!m || !m->block64_layout || !src_row || row >= m->rows)
+        return fail_einval();
+    const unsigned char *src = (const unsigned char *)src_row;
+    for (uint32_t b = 0; b < m->nb; ++b) {
+        const unsigned char *block = src + (size_t)b * SOC_WEIGHT_BLOCK_BYTES;
+        size_t i = soc_q8r_block64_index(m->rows, m->nb, row, b);
+        memcpy(&m->scales[i], block, sizeof(uint16_t));
+        memcpy(&m->quants[i * SOC_WEIGHT_QUANT_BYTES], block + 2,
+               SOC_WEIGHT_QUANT_BYTES);
+    }
+    return 0;
+}
+
 int soc_q8r_pack(const void *src, size_t src_row_stride, uint32_t rows, uint32_t nb,
                  int8_t *quants, uint16_t *scales)
 {
@@ -227,8 +293,9 @@ float soc_q8r_row_dot(const soc_q8r_mat *m, uint32_t row, const void *x_q8_0)
 
     for (uint32_t b = 0; b < m->nb; b++) {
         const unsigned char *xb = x + (size_t)b * SOC_Q8_0_BLOCK_BYTES;
-        sumf += block_term(&m->quants[(base + b) * SOC_WEIGHT_QUANT_BYTES],
-                           m->scales[base + b],
+        size_t i = m->block64_layout ? soc_q8r_block64_index(m->rows, m->nb, row, b) : base + b;
+        sumf += block_term(&m->quants[i * SOC_WEIGHT_QUANT_BYTES],
+                           m->scales[i],
                            (const int8_t *)(xb + 2), blk_d(xb));
     }
     return sumf;

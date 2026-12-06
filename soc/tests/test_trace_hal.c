@@ -1,6 +1,7 @@
 #include "soc_gemv_hal.h"
 #include "soc_swiglu.h"
 #include "soc_trace.h"
+#include "soc_repack.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -54,8 +55,9 @@ int main(void) {
     assert(status == 0 && m.polls == 2 && m.valid_reads == 2 && m.status_reads == 1);
     assert(m.writes == expected_writes); // GIE, four addresses, M/NB/N, START.
 #if SOC_GEMM_BLOCK64
-    assert(m.regs[0x70/4] == job.quants && m.regs[0x74/4] == 0);
-    assert(m.regs[0x80/4] == job.scales && m.regs[0x84/4] == 0);
+    size_t half = soc_q8r_block64_half_blocks(job.rows, job.nb);
+    assert(m.regs[0x70/4] == job.quants + half * SOC_WEIGHT_QUANT_BYTES && m.regs[0x74/4] == 0);
+    assert(m.regs[0x80/4] == job.scales + half * sizeof(uint16_t) && m.regs[0x84/4] == 0);
     assert(m.regs[SOC_GEMV_REG_N/4] == (job.n | 0x40000000u));
 #endif
     const unsigned columns[] = {8, 9, 17};
