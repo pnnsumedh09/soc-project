@@ -16,7 +16,11 @@ static int failures = 0;
 // reads or writes beyond a host allocation.
 enum {
     TB_WEIGHTS_DEPTH = 4864,
+#ifdef SOC_GEMM_DIAGNOSTIC
+    TB_SCALES_DEPTH = 4608,
+#else
     TB_SCALES_DEPTH = 2432,
+#endif
     TB_ACTIVATION_DEPTH = 41344,
     TB_OUTPUT_DEPTH = 128,
 };
@@ -224,6 +228,10 @@ static void bad_shapes() {
 }
 
 int main() {
+#ifdef SOC_GEMM_DIAGNOSTIC
+    run_shape(32, 32, 1);
+    run_shape(32, 144, 1);
+#else
     const uint32_t shapes[][3] = {
         {1, 1, 1}, {3, 1, 2}, {4, 3, 5},
         {7, 28, 3}, {8, 33, 4}, {5, 152, 2},
@@ -243,6 +251,7 @@ int main() {
     run_shape(3, 7, 2); // return to ordinary GEMM
 #endif
     bad_shapes();
+#endif
     std::printf("Q%u_0 GEMM C-SIM %s; failures=%d\n",
                 SOC_GEMM_WEIGHT_BITS,
                 failures == 0 ? "PASS" : "FAIL", failures);

@@ -22,6 +22,11 @@ set burst [setting SOC_GEMM_HW_BURST 64]
 set outstanding [setting SOC_GEMM_HW_OUTSTANDING 8]
 set part [setting SOC_GEMM_HW_PART xczu3eg-sbva484-1-i]
 set bits [setting SOC_GEMM_WEIGHT_BITS 8]
+set diagnostic [setting SOC_GEMM_DIAGNOSTIC 0]
+if {$diagnostic ni {0 1} || ($diagnostic eq "1" && $bits != 4)} {
+    error "SOC_GEMM_DIAGNOSTIC=1 requires Q4"
+}
+set scales_depth [expr {$diagnostic eq "1" ? 4608 : 2432}]
 
 if {$stage ni {csim synth cosim export} ||
     ![string is integer -strict $mhz] || $mhz < 100 || $mhz > 350 ||
@@ -42,6 +47,7 @@ cd [file dirname $work]
 open_project -reset [file tail $work]
 set_top soc_gemm_hw
 set flags "-std=c++11 -ffp-contract=off -DSOC_GEMM_WEIGHT_BITS=$bits -DSOC_GEMM_LANES=$lanes"
+if {$diagnostic eq "1"} { append flags " -DSOC_GEMM_DIAGNOSTIC=1" }
 set design_flags "$flags -I$half_inc"
 add_files "$here/gemm.cpp" -cflags $design_flags
 add_files $half_src -cflags $design_flags
@@ -58,7 +64,7 @@ set_directive_interface -mode m_axi -offset slave -bundle weights -depth 4864 \
     -max_read_burst_length $burst -num_read_outstanding $outstanding \
     -max_write_burst_length 2 -num_write_outstanding 1 \
     -max_widen_bitwidth 128 soc_gemm_hw w_quants
-set_directive_interface -mode m_axi -offset slave -bundle scales -depth 2432 \
+set_directive_interface -mode m_axi -offset slave -bundle scales -depth $scales_depth \
     -max_read_burst_length $burst -num_read_outstanding $outstanding \
     -max_write_burst_length 2 -num_write_outstanding 1 \
     -max_widen_bitwidth 128 soc_gemm_hw w_scales
@@ -77,7 +83,11 @@ if {$stage ne "csim"} {
     if {$bits == 4} { check_q4 "$work/solution/syn/report" $mhz }
 }
 if {$stage in {cosim export}} {
-    cosim_design -rtl verilog -trace_level port
+    if {$diagnostic eq "1"} {
+        cosim_design -rtl verilog -trace_level all -enable_dataflow_profiling
+    } else {
+        cosim_design -rtl verilog -trace_level port
+    }
 }
 if {$stage eq "export"} {
     export_design -format ip_catalog -rtl verilog \
