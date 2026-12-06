@@ -7,9 +7,10 @@
 #include <cstdlib>
 #include <vector>
 
-static void fill(ggml_tensor * tensor, int salt) {
+static void fill(ggml_tensor * tensor, int salt, bool round_half = false) {
     std::vector<float> values(ggml_nelements(tensor));
     for (size_t i = 0; i < values.size(); ++i) values[i] = std::sin(float(i + salt) * 0.13f) * 0.5f;
+    if (round_half) for (float & value : values) value = ggml_fp16_to_fp32(ggml_fp32_to_fp16(value));
     if (tensor->type == GGML_TYPE_F32) {
         ggml_backend_tensor_set(tensor, values.data(), 0, ggml_nbytes(tensor));
     } else {
@@ -24,15 +25,18 @@ int main(int argc, char ** argv) {
     FILE * out = std::fopen(argv[1], "wb");
     if (!out) return 2;
     int threads = std::atoi(argv[2]), tokens = std::atoi(argv[3]);
+    const bool value_reference = std::getenv("SOC_TEST_VALUE_REFERENCE") && std::atoi(std::getenv("SOC_TEST_VALUE_REFERENCE")) == 1;
+    const int dim = std::getenv("SOC_TEST_HEAD_DIM") ? std::atoi(std::getenv("SOC_TEST_HEAD_DIM")) : 64;
+    if (dim <= 0) return 2;
     ggml_backend_t backend = ggml_backend_cpu_init();
     ggml_backend_cpu_set_n_threads(backend, threads);
     for (int length : {31, 256, 513}) {
         for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
             for (int masking : {0, 1, 2}) {
                 ggml_context * ctx = ggml_init({2*1024*1024, nullptr, true});
-                ggml_tensor * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 64, tokens, 8, 1);
-                ggml_tensor * k = ggml_new_tensor_4d(ctx, type, 64, length, 4, 1);
-                ggml_tensor * v = ggml_new_tensor_4d(ctx, type, 64, length, 4, 1);
+                ggml_tensor * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, dim, tokens, 8, 1);
+                ggml_tensor * k = ggml_new_tensor_4d(ctx, type, dim, length, 4, 1);
+                ggml_tensor * v = ggml_new_tensor_4d(ctx, value_reference ? GGML_TYPE_F32 : type, dim, length, 4, 1);
                 ggml_tensor * mask = masking ? ggml_new_tensor_2d(ctx, GGML_TYPE_F16, length, tokens) : nullptr;
                 ggml_tensor * rows = masking == 2 ? ggml_new_tensor_1d(ctx, GGML_TYPE_I32, length) : nullptr;
                 ggml_tensor * y = rows
@@ -42,7 +46,7 @@ int main(int argc, char ** argv) {
                 ggml_cgraph * graph = ggml_new_graph(ctx);
                 ggml_build_forward_expand(graph, y);
                 ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
-                fill(q, 1); fill(k, 7); fill(v, 11);
+                fill(q, 1); fill(k, 7); fill(v, 11, value_reference && type == GGML_TYPE_F16);
                 if (mask) {
                     std::vector<ggml_fp16_t> values(length*tokens);
                     for (int i = 0; i < length*tokens; ++i) values[i] = ggml_fp32_to_fp16(i % 5 == 0 ? -INFINITY : 0);

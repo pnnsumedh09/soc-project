@@ -9,6 +9,7 @@
 #include "vec.h"
 #include "soc-attn-profile.h"
 #include "soc-neon-kq.h"
+#include "soc-neon-value.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -8900,6 +8901,8 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
     GGML_ASSERT((                            q_to_vec_dot) && "fattn: unsupported K-type");
     GGML_ASSERT((v->type == GGML_TYPE_F32 || v_to_float  ) && "fattn: unsupported V-type");
 
+    const bool neon_value = soc_neon_value_enabled(v->type);
+    const bool half_accumulator = v->type == GGML_TYPE_F16 && !neon_value;
     int ith = params->ith;
 
     for (int ir = ir0; ir < ir1; ++ir) {
@@ -8919,7 +8922,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
         ggml_fp16_t * VKQ16 = (ggml_fp16_t *) (VKQ32 + 1*DV); // (temporary) FP16 VKQ accumulator
         ggml_fp16_t * Q_q   = (ggml_fp16_t *) (VKQ32 + 2*DV); // (temporary) buffer for Q converted to quantized/FP16
 
-        if (v->type == GGML_TYPE_F16) {
+        if (half_accumulator) {
             memset(VKQ16, 0, DV*sizeof(ggml_fp16_t));
         } else {
             memset(VKQ32, 0, DV*sizeof(float));
@@ -8979,7 +8982,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
 
             const char * v_data = ((const char *) v->data + (ik1*nbv1 + iv2*nbv2 + iv3*nbv3));
 
-            if (v->type == GGML_TYPE_F16) {
+            if (half_accumulator) {
                 if (s > M) {
                     // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
                     M = s;
@@ -9012,7 +9015,9 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
                 }
 
                 // V += v*expf(s - M)
-                if (v_to_float) {
+                if (neon_value) {
+                    soc_neon_value_mad(DV, VKQ32, (const ggml_fp16_t *) v_data, vs);
+                } else if (v_to_float) {
                     v_to_float(v_data, V32, DV);
                     ggml_vec_mad_f32(DV, VKQ32, V32, vs);
                 } else {
@@ -9025,7 +9030,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
             S = S*ms + vs; // scale and increment sum with partial sum
         }
 
-        if (v->type == GGML_TYPE_F16) {
+        if (half_accumulator) {
             for (int64_t d = 0; d < DV; ++d) {
                 VKQ32[d] = GGML_CPU_FP16_TO_FP32(VKQ16[d]);
             }
