@@ -1,5 +1,8 @@
 # NEON V accumulation experiment
 
+This document describes the original experiment. On the defaults branch, see
+NEON_DEFAULTS.md: KQ is enabled by default and FP32 V remains disabled.
+
 Branch: gemm-q4-f250-neon-value, based on gemm-q4-f250-neon-kq.
 Software only; retain the F250 co16 bitstream, HAL and weight cache layouts.
 

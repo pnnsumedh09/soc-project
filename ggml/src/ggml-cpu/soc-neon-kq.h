@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vec.h"
+#include "soc-attn-defaults.h"
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -36,9 +37,10 @@ static void soc_neon_kq_dot(int n, float * s, size_t, const void * vx, size_t,
 
 static inline ggml_vec_dot_t soc_select_kq_dot(ggml_type type, ggml_vec_dot_t baseline) {
 #if defined(SOC_NEON_KQ_AVAILABLE)
-    // Evaluated outside the KV loop; disabled unless explicitly requested.
+    // Evaluated outside the KV loop; explicit environment settings override the build default.
     const char * flag = std::getenv("SOC_ATTN_NEON_KQ");
-    if (type == GGML_TYPE_F16 && flag && std::strcmp(flag, "1") == 0) {
+    const bool enabled = (!flag || !*flag) ? SOC_ATTN_NEON_KQ_DEFAULT != 0 : std::strcmp(flag, "1") == 0;
+    if (type == GGML_TYPE_F16 && enabled) {
         static const bool announced = []() {
             std::fprintf(stderr, "soc_attn: direct NEON KQ selected (F16 keys, F32 query)\n");
             return true;

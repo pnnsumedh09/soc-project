@@ -2,6 +2,8 @@
 #include <cmath>
 #include <vector>
 int main() {
+    unsetenv("SOC_ATTN_NEON_VALUE");
+    if (soc_neon_value_enabled(GGML_TYPE_F16) != bool(SOC_ATTN_NEON_VALUE_DEFAULT)) return 2;
     setenv("SOC_ATTN_NEON_VALUE", "1", 1);
     if (!soc_neon_value_enabled(GGML_TYPE_F16) || soc_neon_value_enabled(GGML_TYPE_F32)) return 2;
     setenv("SOC_ATTN_NEON_VALUE", "0", 1);

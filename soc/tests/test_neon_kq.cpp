@@ -10,7 +10,10 @@ int main() {
 #else
     const auto baseline = ggml_get_type_traits_cpu(GGML_TYPE_F16)->vec_dot;
     unsetenv("SOC_ATTN_NEON_KQ");
-    if (soc_select_kq_dot(GGML_TYPE_F16, baseline) != baseline) return 3;
+    const auto expected_default = SOC_ATTN_NEON_KQ_DEFAULT ? soc_neon_kq_dot : baseline;
+    if (soc_select_kq_dot(GGML_TYPE_F16, baseline) != expected_default) return 3;
+    setenv("SOC_ATTN_NEON_KQ", "", 1);
+    if (soc_select_kq_dot(GGML_TYPE_F16, baseline) != expected_default) return 3;
     setenv("SOC_ATTN_NEON_KQ", "1", 1);
     if (soc_select_kq_dot(GGML_TYPE_F16, baseline) != soc_neon_kq_dot ||
         soc_select_kq_dot(GGML_TYPE_F32, baseline) != baseline) return 3;

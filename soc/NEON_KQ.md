@@ -1,5 +1,8 @@
 # Direct NEON KQ experiment
 
+This document describes the original experiment. On the defaults branch, see
+NEON_DEFAULTS.md: KQ is enabled by default and FP32 V remains disabled.
+
 Software-only branch `gemm-q4-f250-neon-kq`, based on attention profiling.
 Use the existing F250 compute-order `_co16.bit` overlay. No HAL, cache layout,
 FPGA, softmax, or V accumulation change.

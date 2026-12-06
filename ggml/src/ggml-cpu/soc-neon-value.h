@@ -1,5 +1,6 @@
 #pragma once
 #include "vec.h"
+#include "soc-attn-defaults.h"
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -8,7 +9,8 @@
 static inline bool soc_neon_value_enabled(ggml_type type) {
 #if defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_FMA) && defined(__ARM_FP16_FORMAT_IEEE)
     const char * flag = std::getenv("SOC_ATTN_NEON_VALUE");
-    if (type == GGML_TYPE_F16 && flag && std::strcmp(flag, "1") == 0) {
+    const bool enabled = (!flag || !*flag) ? SOC_ATTN_NEON_VALUE_DEFAULT != 0 : std::strcmp(flag, "1") == 0;
+    if (type == GGML_TYPE_F16 && enabled) {
         static const bool announced = []() {
             std::fprintf(stderr, "soc_attn: NEON value with FP32 accumulator selected\n");
             return true;
