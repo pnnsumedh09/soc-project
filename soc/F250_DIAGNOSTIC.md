@@ -51,7 +51,7 @@ the Vitis 2022.2 RTL captured here. The instrumentation is not covered by the
 HLS co-simulation; routed timing and board readout are required checks.
 
 The control interface gains a selector at 0x70 and read-only counter data at
-0x74. Selector 0 returns the `F2D1` signature. The remaining selectors return:
+0x74. Selector 0 returns the `F2D2` signature. The remaining selectors return:
 
 | Select | Counter |
 | ---: | --- |
@@ -75,8 +75,15 @@ even when an HLS pipeline is blocked.
 The matching ARM binary prints one `soc_gemv hw_diag` line per completed
 `M=1024, N=1` job with `nb=32` or `144` when `SOC_GEMV_DIAG=1`. It reads the
 counter registers after the timed kernel completion. It rejects a bitstream
-without the `F2D1` signature. Compare repeated jobs of both shapes using the
+without the `F2D2` signature. Compare repeated jobs of both shapes using the
 same model, thread count, and logging settings; check the count of accepted
 compute slots against `M*nb`. The counters should distinguish loader back
 pressure, compute starvation, and read-response gaps on the board. A
 performance difference by itself cannot identify which one dominates.
+
+The first board counter build (`205556bf1`, `F2D1`) reset at `ap_ready`, which
+the generated top asserts at completion. Its board log reported zero slots and
+zero AXI beats, so those counter values are invalid. The corrected `F2D2`
+build resets on `ap_CS_fsm_state1 && ap_start`, the start of a new top-level
+transaction, and freezes at `ap_done`. The original board elapsed times are
+still useful; they were measured independently by the host.

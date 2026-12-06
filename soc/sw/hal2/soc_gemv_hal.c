@@ -105,9 +105,9 @@ int soc_gemv_hal_run(soc_gemv_hal *h, const soc_gemv_job *j,
             h->io.write32(h->io.ctx, SOC_GEMV_REG_DIAG_SELECT, i);
             count[i] = h->io.read32(h->io.ctx, SOC_GEMV_REG_DIAG_DATA);
         }
-        if (count[0] != 0x46324431u)
+        if (count[0] != 0x46324432u)
             return soc_trace_fail("HW_DIAG_MISMATCH", EPROTO,
-                                  "expected=F2D1 observed=0x%08x; load the diagnostic bitstream", count[0]);
+                                  "expected=F2D2 observed=0x%08x; load the corrected diagnostic bitstream", count[0]);
         soc_trace_printf("soc_gemv hw_diag M=%u nb=%u N=1 elapsed_ns=%llu "
                          "cycles=%u q_full=%u s_full=%u q_empty=%u s_empty=%u out_full=%u slots=%u "
                          "w_ar_stall=%u w_r_beats=%u w_r_gap=%u "

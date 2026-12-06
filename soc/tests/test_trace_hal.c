@@ -25,7 +25,7 @@ static uint32_t read32(void *ctx, uint32_t reg) {
     if (reg == SOC_GEMV_REG_STATUS) { m->status_reads++; return m->kernel_status; }
     if (reg == SOC_GEMV_REG_DIAG_DATA) {
         m->diag_reads++;
-        return m->diag_select == 0 ? (m->diag_bad ? 0u : 0x46324431u) : m->diag_select;
+        return m->diag_select == 0 ? (m->diag_bad ? 0u : 0x46324432u) : m->diag_select;
     }
     assert(0);
     return 0;

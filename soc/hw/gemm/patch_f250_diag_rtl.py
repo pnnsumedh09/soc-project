@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 
-MAGIC = "32'h46324431"  # F2D1
+MAGIC = "32'h46324432"  # F2D2: corrected job-start reset
 FIELDS = [
     "total_cycles", "q_loader_full", "s_loader_full", "q_compute_empty",
     "s_compute_empty", "output_full", "compute_slots", "weights_ar_stall",
@@ -151,7 +151,10 @@ def patch_top(source):
     for i, name in enumerate(FIELDS, 1):
         logic += f"        5'd{i}: diag_data = diag_{name};\n"
     logic += "        default: diag_data = 32'd0;\n    endcase\nend\n"
-    logic += "always @(posedge ap_clk) begin\n    if (ap_rst_n_inv || (ap_start && ap_ready)) begin\n"
+    # HLS asserts ap_ready together with ap_done at job completion. Resetting
+    # there erases the job and lets idle cycles accumulate after completion.
+    # State 1 with ap_start high is the single cycle that accepts a new job.
+    logic += "always @(posedge ap_clk) begin\n    if (ap_rst_n_inv || (ap_CS_fsm_state1 && ap_start)) begin\n"
     logic += "        diag_active <= ap_rst_n_inv ? 1'b0 : 1'b1;\n"
     for name in FIELDS:
         logic += f"        diag_{name} <= 32'd0;\n"
