@@ -39,7 +39,9 @@ def measure(reports, mhz):
     sg_ii = int(node.findtext("PipelineII"))
     sg_ns = period(epilogue, "EstimatedClockPeriod")
     # Vitis may flatten the outer tile loop into the reported loop name.
-    for name in ("load_shared_quant_blocks", "load_shared_scale_blocks"):
+    for name in ("load_shared_quant_blocks", "load_shared_scale_blocks",
+                 "load_compute_quant_blocks", "load_compute_scale_blocks",
+                 "load_compute_quant_tail", "load_compute_scale_tail"):
         paths = list(reports.glob("*" + name + "*_csynth.xml"))
         if len(paths) != 1:
             raise ValueError("missing or ambiguous loader module: " + name)

@@ -150,6 +150,30 @@ static void load_shared_quants(
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS INLINE off
 #endif
+#if SOC_GEMM_WEIGHT_BITS == 4
+    if (compute_order) {
+        uint32_t full_blocks = (m / SOC_GEMM_HW_N_TILE) * SOC_GEMM_HW_N_TILE * nb;
+    load_compute_quant_blocks:
+        for (uint32_t block = 0; block < full_blocks; ++block) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS PIPELINE II=1
+#endif
+            q0_fifo[block & (SOC_GEMM_HW_N_TILE - 1)].write(w_quants[block]);
+        }
+        uint32_t remaining = m % SOC_GEMM_HW_N_TILE;
+        uint32_t lane = 0;
+    load_compute_quant_tail:
+        for (uint32_t block = full_blocks; block < m * nb; ++block) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS PIPELINE II=1
+#endif
+            q0_fifo[lane].write(w_quants[block]);
+            ++lane;
+            if (lane == remaining) lane = 0;
+        }
+        return;
+    }
+#endif
     const bool row_interleaved = n == 1;
     uint32_t column_tiles =
         row_interleaved ? 1u : (n + SOC_GEMM_HW_N_TILE - 1) /
@@ -159,8 +183,6 @@ load_shared_quant_tiles:
     for (uint32_t tile = 0; tile < column_tiles; ++tile) {
         uint32_t row_lane = 0;
         uint32_t block_in_row = 0;
-        uint32_t group_first = 0;
-        uint32_t group_rows = m < SOC_GEMM_HW_N_TILE ? m : SOC_GEMM_HW_N_TILE;
 #if SOC_GEMM_WEIGHT_BITS == 8
         uint32_t beats = 2 * m * nb;
     load_shared_quant_beats:
@@ -190,24 +212,10 @@ load_shared_quant_tiles:
 #endif
             uint32_t target = row_interleaved ? row_lane : 0u;
             q0_fifo[target].write(w_quants[block]);
-            if (compute_order) {
-                ++row_lane;
-                if (row_lane == group_rows) {
-                    row_lane = 0;
-                    ++block_in_row;
-                    if (block_in_row == nb) {
-                        block_in_row = 0;
-                        group_first += group_rows;
-                        uint32_t remaining = m - group_first;
-                        group_rows = remaining < SOC_GEMM_HW_N_TILE ? remaining : SOC_GEMM_HW_N_TILE;
-                    }
-                }
-            } else {
-                ++block_in_row;
-                if (block_in_row == nb) {
-                    block_in_row = 0;
-                    row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
-                }
+            ++block_in_row;
+            if (block_in_row == nb) {
+                block_in_row = 0;
+                row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
             }
         }
 #endif
@@ -223,6 +231,30 @@ static void load_shared_scales(
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS INLINE off
 #endif
+#if SOC_GEMM_WEIGHT_BITS == 4
+    if (compute_order) {
+        uint32_t full_blocks = (m / SOC_GEMM_HW_N_TILE) * SOC_GEMM_HW_N_TILE * nb;
+    load_compute_scale_blocks:
+        for (uint32_t block = 0; block < full_blocks; ++block) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS PIPELINE II=1
+#endif
+            scale_fifo[block & (SOC_GEMM_HW_N_TILE - 1)].write(w_scales[block]);
+        }
+        uint32_t remaining = m % SOC_GEMM_HW_N_TILE;
+        uint32_t lane = 0;
+    load_compute_scale_tail:
+        for (uint32_t block = full_blocks; block < m * nb; ++block) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS PIPELINE II=1
+#endif
+            scale_fifo[lane].write(w_scales[block]);
+            ++lane;
+            if (lane == remaining) lane = 0;
+        }
+        return;
+    }
+#endif
     const bool row_interleaved = n == 1;
     uint32_t column_tiles =
         row_interleaved ? 1u : (n + SOC_GEMM_HW_N_TILE - 1) /
@@ -232,8 +264,6 @@ load_shared_scale_tiles:
     for (uint32_t tile = 0; tile < column_tiles; ++tile) {
         uint32_t row_lane = 0;
         uint32_t block_in_row = 0;
-        uint32_t group_first = 0;
-        uint32_t group_rows = m < SOC_GEMM_HW_N_TILE ? m : SOC_GEMM_HW_N_TILE;
         uint32_t blocks = m * nb;
     load_shared_scale_blocks:
         for (uint32_t block = 0; block < blocks; ++block) {
@@ -242,24 +272,10 @@ load_shared_scale_tiles:
 #endif
             uint32_t target = row_interleaved ? row_lane : 0u;
             scale_fifo[target].write(w_scales[block]);
-            if (compute_order) {
-                ++row_lane;
-                if (row_lane == group_rows) {
-                    row_lane = 0;
-                    ++block_in_row;
-                    if (block_in_row == nb) {
-                        block_in_row = 0;
-                        group_first += group_rows;
-                        uint32_t remaining = m - group_first;
-                        group_rows = remaining < SOC_GEMM_HW_N_TILE ? remaining : SOC_GEMM_HW_N_TILE;
-                    }
-                }
-            } else {
-                ++block_in_row;
-                if (block_in_row == nb) {
-                    block_in_row = 0;
-                    row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
-                }
+            ++block_in_row;
+            if (block_in_row == nb) {
+                block_in_row = 0;
+                row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
             }
         }
     }
