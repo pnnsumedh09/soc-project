@@ -368,6 +368,10 @@ static int run_job(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, 
     uint32_t wire_n = columns;
     int fused = (columns & SOC_SWIGLU_FLAG) != 0;
     columns &= ~SOC_SWIGLU_FLAG;
+    if (m && m->group_rows) {
+        if (SOC_GEMM_WEIGHT_BITS != 4 || m->group_rows != 16 || columns != 1) return fail(EINVAL);
+        wire_n |= SOC_COMPUTE_ORDER_FLAG;
+    }
     if (fused && (SOC_GEMM_WEIGHT_BITS != 4 || !m || (m->rows & 1u))) return fail(EINVAL);
     soc_trace_log("XRT_JOB_ENTER", "ready=%d M=%u blocks=%u N=%u fused=%d", g.ready, m ? m->rows : 0, m ? m->nb : 0, columns, fused);
     if (!g.ready || !m || !x || !y || !m->rows || m->rows > SOC_GEMV_MAX_ROWS ||

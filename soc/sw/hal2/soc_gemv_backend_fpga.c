@@ -204,6 +204,10 @@ static int fpga_run(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x,
     uint32_t wire_n = columns;
     int fused = (columns & SOC_SWIGLU_FLAG) != 0;
     columns &= ~SOC_SWIGLU_FLAG;
+    if (m && m->group_rows) {
+        if (SOC_GEMM_WEIGHT_BITS != 4 || m->group_rows != 16 || columns != 1) return fail(EINVAL);
+        wire_n |= SOC_COMPUTE_ORDER_FLAG;
+    }
     if (fused && (SOC_GEMM_WEIGHT_BITS != 4 || !m || (m->rows & 1u))) return fail(EINVAL);
     if (!g.ready || g.hal.poisoned) return fail(EIO);
     if (!m || !x || !y || !m->rows || m->rows > SOC_GEMV_MAX_ROWS ||

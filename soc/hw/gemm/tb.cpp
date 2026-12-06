@@ -15,8 +15,8 @@ static int failures = 0;
 // values synchronized with build_hls.tcl so the instrumented C testbench never
 // reads or writes beyond a host allocation.
 enum {
-    TB_WEIGHTS_DEPTH = 4864,
-    TB_SCALES_DEPTH = 2432,
+    TB_WEIGHTS_DEPTH = 9728,
+    TB_SCALES_DEPTH = 4864,
     TB_ACTIVATION_DEPTH = 41344,
     TB_OUTPUT_DEPTH = 128,
 };
@@ -87,7 +87,7 @@ static void put_half(uint8_t *dst, uint16_t value) {
     dst[1] = (uint8_t)(value >> 8);
 }
 
-static void run_shape(uint32_t m, uint32_t nb, uint32_t n, bool fused = false) {
+static void run_shape(uint32_t m, uint32_t nb, uint32_t n, bool fused = false, bool compute_order = false) {
     const uint32_t weight_type = SOC_GEMM_WEIGHT_BITS;
     static const uint16_t scales[] = {
         0x0001, 0x0400, 0x3000, 0x3800, 0x3c00, 0x4000, 0xb800
@@ -170,9 +170,23 @@ static void run_shape(uint32_t m, uint32_t nb, uint32_t n, bool fused = false) {
         }
         expected.resize(expected.size()/2);
     }
+    if (compute_order) {
+        std::vector<soc_gemm_word> old_quants = w_quants;
+        std::vector<uint16_t> old_scales = w_scales;
+        for (uint32_t row = 0; row < m; ++row) {
+            uint32_t start = row / 16 * 16;
+            uint32_t count = std::min(16u, m - start);
+            for (uint32_t b = 0; b < nb; ++b) {
+                size_t dst = (size_t)start * nb + (size_t)b * count + row - start;
+                w_quants[dst] = old_quants[(size_t)row * nb + b];
+                w_scales[dst] = old_scales[(size_t)row * nb + b];
+            }
+        }
+    }
     uint32_t status = 0xffffffffu;
     soc_gemm_hw(w_quants.data(), w_scales.data(), x_native.data(),
-                output.data() + 1, m, nb, n | (fused ? SOC_SWIGLU_FLAG : 0u), status);
+                output.data() + 1, m, nb, n | (fused ? SOC_SWIGLU_FLAG : 0u) |
+                (compute_order ? SOC_COMPUTE_ORDER_FLAG : 0u), status);
 
     int before = failures;
     if (status != SOC_GEMM_HW_OK) {
@@ -216,6 +230,12 @@ static void bad_shapes() {
         ++failures;
     }
     soc_gemm_hw(w.data(), s.data(), x.data(), y.data(),
+                2, 1, SOC_COMPUTE_ORDER_FLAG | 2u, status);
+    if (status != SOC_GEMM_HW_BAD_SHAPE || y[0] != 123.0f) {
+        std::fprintf(stderr, "FAIL compute-order prefill rejection\n");
+        ++failures;
+    }
+    soc_gemm_hw(w.data(), s.data(), x.data(), y.data(),
                 1, 0, 1, status);
     if (status != SOC_GEMM_HW_BAD_SHAPE || y[0] != 123.0f) {
         std::fprintf(stderr, "FAIL bad-shape rejection\n");
@@ -241,6 +261,21 @@ int main() {
     run_shape(6, 3, 17, true);
     run_shape(4, 2, 32, true);
     run_shape(3, 7, 2); // return to ordinary GEMM
+#endif
+#if SOC_GEMM_WEIGHT_BITS == 4 && SOC_GEMM_LANES == 16
+    std::puts("Compute-order decode tests");
+    run_shape(1, 1, 1, false, true);
+    run_shape(15, 32, 1, false, true);
+    run_shape(16, 144, 1, false, true);
+    run_shape(17, 144, 1, false, true);
+    run_shape(32, 144, 1, false, true);
+    run_shape(33, 144, 1, false, true);
+    run_shape(34, 32, 1, true, true);
+    run_shape(32, 144, 1, true, true);
+#ifdef SOC_GEMM_HW_HOST
+    run_shape(1024, 32, 1, false, true);
+    run_shape(1024, 144, 1, false, true);
+#endif
 #endif
     bad_shapes();
     std::printf("Q%u_0 GEMM C-SIM %s; failures=%d\n",

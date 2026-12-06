@@ -54,11 +54,11 @@ config_compile -unsafe_math_optimizations=false
 config_compile -no_signed_zeros=false
 
 # Co-simulation depths cover the largest testbench shape, not the runtime maxima.
-set_directive_interface -mode m_axi -offset slave -bundle weights -depth 4864 \
+set_directive_interface -mode m_axi -offset slave -bundle weights -depth 9728 \
     -max_read_burst_length $burst -num_read_outstanding $outstanding \
     -max_write_burst_length 2 -num_write_outstanding 1 \
     -max_widen_bitwidth 128 soc_gemm_hw w_quants
-set_directive_interface -mode m_axi -offset slave -bundle scales -depth 2432 \
+set_directive_interface -mode m_axi -offset slave -bundle scales -depth 4864 \
     -max_read_burst_length $burst -num_read_outstanding $outstanding \
     -max_write_burst_length 2 -num_write_outstanding 1 \
     -max_widen_bitwidth 128 soc_gemm_hw w_scales

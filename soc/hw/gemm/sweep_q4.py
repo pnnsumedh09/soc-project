@@ -64,6 +64,8 @@ def main():
         for mhz in sorted(set(args.mhz), reverse=True):
             for lanes in sorted(set(args.lanes)):
                 tag = "q4_f%d_b64_o8%s_sg" % (mhz, "_l16" if lanes == 16 else "")
+                if lanes == 16:
+                    tag += "_co16"
                 sol = hw / "hls_work/gemm" / tag / "solution"
                 done = run(mhz, lanes, "synth")
                 try:

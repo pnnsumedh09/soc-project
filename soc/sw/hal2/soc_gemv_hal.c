@@ -18,7 +18,9 @@ int soc_gemv_hal_run(soc_gemv_hal *h, const soc_gemv_job *j,
     soc_trace_log("HAL_ENTER", "M=%u blocks=%u N=%u timeout_ns=%llu", j->rows, j->nb, j->n, (unsigned long long)timeout);
     *status = UINT32_MAX;
     if (h->poisoned) return soc_trace_fail("HAL_POISONED", EIO, "previous_completion_unknown=1");
-    uint32_t columns = j->n & ~SOC_SWIGLU_FLAG;
+    uint32_t columns = j->n & ~(SOC_SWIGLU_FLAG | SOC_COMPUTE_ORDER_FLAG);
+    if ((j->n & SOC_COMPUTE_ORDER_FLAG) && (SOC_GEMM_WEIGHT_BITS != 4 || columns != 1))
+        return soc_trace_fail("HAL_SHAPE_ERROR", EINVAL, "compute-order requires Q4 N=1");
     int fused = (j->n & SOC_SWIGLU_FLAG) != 0;
     if (fused && (SOC_GEMM_WEIGHT_BITS != 4 || (j->rows & 1u)))
         return soc_trace_fail("HAL_SHAPE_ERROR", EINVAL, "fused=%d rows=%u", fused, j->rows);

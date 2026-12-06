@@ -8,7 +8,7 @@
 
 typedef struct {
     int started, polls, status_reads, valid_reads, writes, timeout, invalid;
-    uint32_t kernel_status;
+    uint32_t kernel_status, wire_n;
     uint64_t tick;
 } mock;
 
@@ -27,6 +27,7 @@ static uint32_t read32(void *ctx, uint32_t reg) {
 static void write32(void *ctx, uint32_t reg, uint32_t value) {
     mock *m = ctx;
     m->writes++;
+    if (reg == SOC_GEMV_REG_N) m->wire_n = value;
     if (reg == SOC_GEMV_REG_CTRL) { assert(value == SOC_GEMV_START); m->started = 1; }
 }
 static uint64_t now(void *ctx) { mock *m = ctx; return ++m->tick; }
@@ -53,6 +54,11 @@ int main(void) {
     memset(&m, 0, sizeof(m)); job.n = SOC_SWIGLU_FLAG | 1u;
     assert(soc_gemv_hal_run(&hal, &job, 10, &status) == 0);
     assert(m.polls == 2 && m.valid_reads == 2 && m.status_reads == 1 && m.writes == 13);
+    memset(&m, 0, sizeof(m)); job.n = SOC_COMPUTE_ORDER_FLAG | SOC_SWIGLU_FLAG | 1u;
+    assert(soc_gemv_hal_run(&hal, &job, 10, &status) == 0);
+    assert(m.wire_n == job.n);
+    memset(&m, 0, sizeof(m)); job.n = SOC_COMPUTE_ORDER_FLAG | 2u;
+    assert(soc_gemv_hal_run(&hal, &job, 10, &status) == -1 && errno == EINVAL && !m.writes);
     job.n = 1;
     memset(&m, 0, sizeof(m)); m.timeout = 1;
     assert(soc_gemv_hal_run(&hal, &job, 3, &status) == -1 && errno == ETIMEDOUT && hal.poisoned);

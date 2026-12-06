@@ -18,6 +18,10 @@
  * SOC_REPACK_ALIGN (4 KB) boundary and its size is rounded up to 4 KB, with
  * zero padding, so AXI bursts never cross a 4 KB boundary at an array start.
  *
+ * The optional compute-order cache uses groups of 16 rows, then block index,
+ * then row within the group. group_rows identifies this layout; the original
+ * pack/unpack functions remain row-major. Both layouts have the same size.
+ *
  * Nothing here touches the .gguf file on disk. The FP16 scales are copied
  * bit-for-bit (no conversion), so pack/unpack is lossless.
  *
@@ -63,6 +67,7 @@ extern "C" {
 typedef struct soc_q8r_mat {
     uint32_t  rows;          /* output rows (ggml ne01)                        */
     uint32_t  nb;            /* blocks per row (ggml ne00 / 32)                */
+    uint32_t  group_rows;    /* 0: row-major; 16: compute-order groups         */
     int8_t   *quants;        /* rows*nb*32 bytes used, quants_bytes allocated  */
     uint16_t *scales;        /* rows*nb entries used, scales_bytes allocated   */
     size_t    quants_bytes;  /* rounded up to SOC_REPACK_ALIGN                 */
@@ -84,7 +89,7 @@ size_t soc_q8r_scales_bytes(uint32_t rows, uint32_t nb);
 int soc_q8r_pack(const void *src, size_t src_row_stride, uint32_t rows, uint32_t nb,
                  int8_t *quants, uint16_t *scales);
 
-/* Inverse of soc_q8r_pack (used by tests). dst_row_stride >= nb * 34. */
+/* Inverse of row-major soc_q8r_pack (used by tests). dst_row_stride >= nb * SOC_WEIGHT_BLOCK_BYTES. */
 int soc_q8r_unpack(const int8_t *quants, const uint16_t *scales, uint32_t rows, uint32_t nb,
                    void *dst, size_t dst_row_stride);
 
@@ -104,6 +109,12 @@ void soc_q8r_free_host(soc_q8r_mat *m);
 
 /* Convenience: soc_q8r_pack into an initialized matrix. */
 int soc_q8r_from_q8_0(soc_q8r_mat *m, const void *src, size_t src_row_stride);
+
+/* Pack groups of 16 rows, then blocks, then rows within each group. A final
+ * partial group is compact (no dummy rows). Optional up interleaves gate/up
+ * source rows; m->rows counts both matrices. No arithmetic or quantization. */
+int soc_q8r_from_compute_order(soc_q8r_mat *m, const void *src, const void *up,
+                               size_t src_row_stride);
 
 /* ---------------------------------------------------------------------------
  * Reference arithmetic (golden model for the hardware; used by tests and by

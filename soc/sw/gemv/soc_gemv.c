@@ -25,6 +25,12 @@
 /* Qwen2.5-0.5B has 169 offloadable matrices; leave plenty of headroom.
  * Must be a power of two. When full, extra matrices run on the CPU. */
 #define CACHE_SLOTS 1024
+#ifndef SOC_GEMM_COMPUTE_ORDER
+#define SOC_GEMM_COMPUTE_ORDER 0
+#endif
+#if SOC_GEMM_COMPUTE_ORDER && SOC_GEMM_WEIGHT_BITS != 4
+#error "Compute-order cache requires Q4 weights"
+#endif
 
 enum { SLOT_EMPTY = 0, SLOT_READY, SLOT_CPU_ONLY };
 
@@ -33,6 +39,7 @@ typedef struct {
     const void   *w;                         /* key: weight pointer ...       */
     size_t        stride;                    /* ... plus shape                */
     uint32_t      rows, nb;
+    int           compute_order;
     unsigned char head[SOC_Q8_0_BLOCK_BYTES];/* first and last block, to detect */
     unsigned char tail[SOC_Q8_0_BLOCK_BYTES];/* reuse of the address for new data */
     const void   *up; // optional second key; rows counts both matrices
@@ -207,10 +214,12 @@ static void free_slot(slot_t *s)
 
 static int repack_into(slot_t *s)
 {
-    soc_trace_log("WEIGHT_REPACK_BEGIN", "weight=%p rows=%u blocks=%u", s->w, s->rows, s->nb);
+    soc_trace_log("WEIGHT_REPACK_BEGIN", "weight=%p rows=%u blocks=%u compute_order=%d", s->w, s->rows, s->nb, s->compute_order);
     uint64_t t0 = now_ns();
     int rc = 0;
-    if (s->up) {
+    if (s->compute_order) {
+        rc = soc_q8r_from_compute_order(&s->mat, s->w, s->up, s->stride);
+    } else if (s->up) {
         for (uint32_t r = 0; r < s->rows && rc == 0; ++r) {
             const unsigned char *base = (r & 1u) ? s->up : s->w;
             size_t off = (size_t)r * s->nb;
@@ -271,13 +280,15 @@ static void fill_slot(slot_t *s)
     g_st.repack_bytes += qb + sb;
 }
 
-/* Find or create the slot for (w, stride, rows, nb). NULL if the table is full. */
-static slot_t *lookup(const void *w, const void *up, size_t stride, uint32_t rows, uint32_t nb)
+/* Layout is part of the key; switching prefill/decode never overwrites a cached layout. */
+static slot_t *lookup(const void *w, const void *up, size_t stride, uint32_t rows, uint32_t nb, uint32_t columns)
 {
+    int compute_order = SOC_GEMM_COMPUTE_ORDER && columns == 1;
     size_t i = hash_ptr(w);
     for (size_t probe = 0; probe < CACHE_SLOTS; probe++, i = (i + 1) & (CACHE_SLOTS - 1)) {
         slot_t *s = &g_slots[i];
         if (s->state == SLOT_EMPTY) {
+            s->compute_order = compute_order;
             s->up = up;
             s->w = w;
             s->stride = stride;
@@ -286,8 +297,8 @@ static slot_t *lookup(const void *w, const void *up, size_t stride, uint32_t row
             fill_slot(s);
             return s;
         }
-        if (s->up == up && s->w == w && s->stride == stride && s->rows == rows && s->nb == nb) {
-            soc_trace_log("CACHE_HIT", "weight=%p state=%s", w, s->state == SLOT_READY ? "READY" : "CPU_ONLY");
+        if (s->compute_order == compute_order && s->up == up && s->w == w && s->stride == stride && s->rows == rows && s->nb == nb) {
+            soc_trace_log("CACHE_HIT", "weight=%p state=%s compute_order=%d", w, s->state == SLOT_READY ? "READY" : "CPU_ONLY", compute_order);
             if (s->state == SLOT_READY) {
                 unsigned char head[SOC_WEIGHT_BLOCK_BYTES], tail[SOC_WEIGHT_BLOCK_BYTES];
                 fingerprint(w, stride, up ? rows/2 : rows, nb, head, tail);
@@ -401,7 +412,7 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
     pthread_mutex_lock(&g_lock);
     soc_trace_log("ENGINE_LOCK_ACQUIRED", "serialized_backend=1");
 
-    slot_t *s = lookup(w, NULL, w_row_stride, rows, nb);
+    slot_t *s = lookup(w, NULL, w_row_stride, rows, nb, columns);
     int rc = -1;
     if (s && s->state == SLOT_READY) {
         soc_trace_log("BACKEND_SUBMIT", "backend=%s mode=%s M=%u K=%u N=%u", g_be->name,
@@ -469,7 +480,7 @@ int soc_try_swiglu(const void *gate, const void *up, size_t stride, int64_t rows
     soc_trace_log("SWIGLU_ENTER", "rows_per_matrix=%lld K=%lld N=%lld gate=%p up=%p",
                   (long long)rows, (long long)k, (long long)columns, gate, up);
     pthread_mutex_lock(&g_lock);
-    slot_t *s = lookup(gate, up, stride, (uint32_t)rows*2, nb);
+    slot_t *s = lookup(gate, up, stride, (uint32_t)rows*2, nb, (uint32_t)columns);
     // A graph allocator may reuse a dead input buffer for GLU output.
     // Keep it intact on a failed verification so the original ops can run.
     size_t bytes = (size_t)columns * rows * sizeof(float);
@@ -562,7 +573,7 @@ void soc_gemv_print_stats(void)
             "  offloaded calls   %llu: N=1 %llu, N>1 %llu, max N %u\n"
             "  output rows       %llu, CPU fallbacks %llu\n"
             "  weights streamed  %.1f MB in %.3f s backend time (%.2f GB/s)\n"
-            "  weight cache      %llu matrices, %.1f MB, repack %.3f s, stale repacks %llu\n",
+            "  weight cache      %llu entries, %.1f MB, repack %.3f s, stale repacks %llu\n",
             g_be ? g_be->name : "none",
             (unsigned long long)s.calls,
             (unsigned long long)s.gemv_calls,

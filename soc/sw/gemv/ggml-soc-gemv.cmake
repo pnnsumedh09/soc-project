@@ -67,3 +67,11 @@ target_link_libraries(${GGML_CPU_NAME} PRIVATE Threads::Threads)
 
 message(STATUS "SoC GEMM Q${GGML_SOC_GEMM_WEIGHT_BITS}_0 offload enabled for ${GGML_CPU_NAME} "
                "(sources in ${GGML_SOC_DIR})")
+
+option(GGML_SOC_GEMM_COMPUTE_ORDER "Cache decode weights in 16-row compute order (requires matching IP)" OFF)
+if (GGML_SOC_GEMM_COMPUTE_ORDER)
+    if (NOT GGML_SOC_GEMM_WEIGHT_BITS STREQUAL "4")
+        message(FATAL_ERROR "Compute-order cache requires Q4 weights")
+    endif()
+    target_compile_definitions(${GGML_CPU_NAME} PRIVATE SOC_GEMM_COMPUTE_ORDER=1)
+endif()

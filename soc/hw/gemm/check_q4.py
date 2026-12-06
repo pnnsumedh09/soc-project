@@ -38,6 +38,16 @@ def measure(reports, mhz):
     epilogue, node = epilogues[0]
     sg_ii = int(node.findtext("PipelineII"))
     sg_ns = period(epilogue, "EstimatedClockPeriod")
+    # Vitis may flatten the outer tile loop into the reported loop name.
+    for name in ("load_shared_quant_blocks", "load_shared_scale_blocks"):
+        paths = list(reports.glob("*" + name + "*_csynth.xml"))
+        if len(paths) != 1:
+            raise ValueError("missing or ambiguous loader module: " + name)
+        tree = ET.parse(paths[0])
+        nodes = [n for n in tree.findall(".//SummaryOfLoopLatency/*")
+                 if (n.findtext("Name") or n.tag).endswith(name)]
+        if len(nodes) != 1 or nodes[0].findtext("PipelineII") != "1":
+            raise ValueError("loader must achieve II=1: " + name)
     target = 1000.0 / mhz
     for root in (top, compute, epilogue):
         if abs(period(root, "TargetClockPeriod") - target) > 0.0051:

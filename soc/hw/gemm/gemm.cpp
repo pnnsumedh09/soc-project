@@ -146,7 +146,7 @@ static void load_shared_quants(
 #endif
                  uint32_t m,
                  uint32_t nb,
-                 uint32_t n) {
+                 uint32_t n, bool compute_order) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS INLINE off
 #endif
@@ -159,6 +159,8 @@ load_shared_quant_tiles:
     for (uint32_t tile = 0; tile < column_tiles; ++tile) {
         uint32_t row_lane = 0;
         uint32_t block_in_row = 0;
+        uint32_t group_first = 0;
+        uint32_t group_rows = m < SOC_GEMM_HW_N_TILE ? m : SOC_GEMM_HW_N_TILE;
 #if SOC_GEMM_WEIGHT_BITS == 8
         uint32_t beats = 2 * m * nb;
     load_shared_quant_beats:
@@ -188,10 +190,24 @@ load_shared_quant_tiles:
 #endif
             uint32_t target = row_interleaved ? row_lane : 0u;
             q0_fifo[target].write(w_quants[block]);
-            ++block_in_row;
-            if (block_in_row == nb) {
-                block_in_row = 0;
-                row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
+            if (compute_order) {
+                ++row_lane;
+                if (row_lane == group_rows) {
+                    row_lane = 0;
+                    ++block_in_row;
+                    if (block_in_row == nb) {
+                        block_in_row = 0;
+                        group_first += group_rows;
+                        uint32_t remaining = m - group_first;
+                        group_rows = remaining < SOC_GEMM_HW_N_TILE ? remaining : SOC_GEMM_HW_N_TILE;
+                    }
+                }
+            } else {
+                ++block_in_row;
+                if (block_in_row == nb) {
+                    block_in_row = 0;
+                    row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
+                }
             }
         }
 #endif
@@ -203,7 +219,7 @@ static void load_shared_scales(
                  hls::stream<uint16_t> scale_fifo[SOC_GEMM_HW_N_TILE],
                  uint32_t m,
                  uint32_t nb,
-                 uint32_t n) {
+                 uint32_t n, bool compute_order) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS INLINE off
 #endif
@@ -216,6 +232,8 @@ load_shared_scale_tiles:
     for (uint32_t tile = 0; tile < column_tiles; ++tile) {
         uint32_t row_lane = 0;
         uint32_t block_in_row = 0;
+        uint32_t group_first = 0;
+        uint32_t group_rows = m < SOC_GEMM_HW_N_TILE ? m : SOC_GEMM_HW_N_TILE;
         uint32_t blocks = m * nb;
     load_shared_scale_blocks:
         for (uint32_t block = 0; block < blocks; ++block) {
@@ -224,10 +242,24 @@ load_shared_scale_tiles:
 #endif
             uint32_t target = row_interleaved ? row_lane : 0u;
             scale_fifo[target].write(w_scales[block]);
-            ++block_in_row;
-            if (block_in_row == nb) {
-                block_in_row = 0;
-                row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
+            if (compute_order) {
+                ++row_lane;
+                if (row_lane == group_rows) {
+                    row_lane = 0;
+                    ++block_in_row;
+                    if (block_in_row == nb) {
+                        block_in_row = 0;
+                        group_first += group_rows;
+                        uint32_t remaining = m - group_first;
+                        group_rows = remaining < SOC_GEMM_HW_N_TILE ? remaining : SOC_GEMM_HW_N_TILE;
+                    }
+                }
+            } else {
+                ++block_in_row;
+                if (block_in_row == nb) {
+                    block_in_row = 0;
+                    row_lane = (row_lane + 1) % SOC_GEMM_HW_N_TILE;
+                }
             }
         }
     }
@@ -531,7 +563,7 @@ static void run_shared_dataflow(
                  float *y,
                  uint32_t m,
                  uint32_t nb,
-                 uint32_t n, bool fused,
+                 uint32_t n, bool fused, bool compute_order,
                  uint32_t &status) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS INLINE off
@@ -572,8 +604,8 @@ static void run_shared_dataflow(
 #if SOC_GEMM_WEIGHT_BITS == 8
                        q1_fifo,
 #endif
-                       m, nb, n);
-    load_shared_scales(w_scales, scale_fifo, m, nb, n);
+                       m, nb, n, compute_order);
+    load_shared_scales(w_scales, scale_fifo, m, nb, n, compute_order);
     compute_shared_groups(q0_fifo,
 #if SOC_GEMM_WEIGHT_BITS == 8
                           q1_fifo,
@@ -613,7 +645,12 @@ void soc_gemm_hw(const soc_gemm_word *w_quants,
 #endif
 
     const bool fused = (n & SOC_SWIGLU_FLAG) != 0;
-    n &= ~SOC_SWIGLU_FLAG;
+    const bool compute_order = (n & SOC_COMPUTE_ORDER_FLAG) != 0;
+    n &= ~(SOC_SWIGLU_FLAG | SOC_COMPUTE_ORDER_FLAG);
+    if (compute_order && (SOC_GEMM_WEIGHT_BITS != 4 || SOC_GEMM_HW_N_TILE != 16 || n != 1)) {
+        status = SOC_GEMM_HW_BAD_SHAPE;
+        return;
+    }
     if (fused && (SOC_GEMM_WEIGHT_BITS != 4 || (m & 1u) || !m || !n)) {
         status = SOC_GEMM_HW_BAD_SHAPE;
         return;
@@ -631,5 +668,5 @@ void soc_gemm_hw(const soc_gemm_word *w_quants,
     // One DATAFLOW network and one flattened dot-product pipeline serve both
     // schedules. For N=1 the contexts are rows; for N>1 they are columns.
     run_shared_dataflow(w_quants, w_scales, x_native, y,
-                        m, nb, n, fused, status);
+                        m, nb, n, fused, compute_order, status);
 }

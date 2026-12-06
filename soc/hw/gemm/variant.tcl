@@ -5,6 +5,7 @@ if {$lanes ni {8 16} || ($bits == 8 && $lanes != 8)} {
 }
 if {$lanes != 8} { append tag "_l$lanes" }
 if {$bits == 4} { append tag "_sg" }
+if {$bits == 4 && $lanes == 16} { append tag "_co16" }
 set q4_checker [file join [file dirname [file normalize [info script]]] check_q4.py]
 proc check_q4 {reports mhz} {
     puts [exec python3 $::q4_checker $reports $mhz 2>@1]

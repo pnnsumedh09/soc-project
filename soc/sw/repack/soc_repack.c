@@ -159,7 +159,38 @@ int soc_q8r_from_q8_0(soc_q8r_mat *m, const void *src, size_t src_row_stride)
 {
     if (!m || !m->quants || !m->scales)
         return fail_einval();
-    return soc_q8r_pack(src, src_row_stride, m->rows, m->nb, m->quants, m->scales);
+    int rc = soc_q8r_pack(src, src_row_stride, m->rows, m->nb, m->quants, m->scales);
+    if (rc == 0) m->group_rows = 0;
+    return rc;
+}
+
+int soc_q8r_from_compute_order(soc_q8r_mat *m, const void *src, const void *up,
+                               size_t src_row_stride)
+{
+    if (!m || !src || !m->quants || !m->scales || !m->rows || !m->nb ||
+        src_row_stride < (size_t)m->nb * SOC_WEIGHT_BLOCK_BYTES ||
+        (up && (m->rows & 1u)))
+        return fail_einval();
+
+    size_t out = 0;
+    for (uint32_t first = 0; first < m->rows;) {
+        uint32_t count = m->rows - first;
+        if (count > 16) count = 16;
+        for (uint32_t b = 0; b < m->nb; ++b) {
+            for (uint32_t lane = 0; lane < count; ++lane, ++out) {
+                uint32_t r = first + lane;
+                const unsigned char *base = up && (r & 1u) ? up : src;
+                uint32_t source_row = up ? r / 2 : r;
+                const unsigned char *blk = base + (size_t)source_row * src_row_stride +
+                                           (size_t)b * SOC_WEIGHT_BLOCK_BYTES;
+                memcpy(&m->scales[out], blk, sizeof(uint16_t));
+                memcpy(&m->quants[out * SOC_WEIGHT_QUANT_BYTES], blk + 2, SOC_WEIGHT_QUANT_BYTES);
+            }
+        }
+        first += count;
+    }
+    m->group_rows = 16;
+    return 0;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -222,13 +253,16 @@ static inline uint16_t blk_d(const unsigned char *blk)
 float soc_q8r_row_dot(const soc_q8r_mat *m, uint32_t row, const void *x_q8_0)
 {
     const unsigned char *x = (const unsigned char *)x_q8_0;
-    size_t base = (size_t)row * m->nb;
+    uint32_t first = m->group_rows ? row / m->group_rows * m->group_rows : row;
+    uint32_t count = m->group_rows ? m->rows - first : 1;
+    if (m->group_rows && count > m->group_rows) count = m->group_rows;
+    size_t base = (size_t)first * m->nb + row - first;
     float sumf = 0.0f;
 
     for (uint32_t b = 0; b < m->nb; b++) {
         const unsigned char *xb = x + (size_t)b * SOC_Q8_0_BLOCK_BYTES;
-        sumf += block_term(&m->quants[(base + b) * SOC_WEIGHT_QUANT_BYTES],
-                           m->scales[base + b],
+        sumf += block_term(&m->quants[(base + (size_t)b * count) * SOC_WEIGHT_QUANT_BYTES],
+                           m->scales[base + (size_t)b * count],
                            (const int8_t *)(xb + 2), blk_d(xb));
     }
     return sumf;
