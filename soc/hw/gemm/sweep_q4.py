@@ -22,6 +22,8 @@ def main():
     args = parser.parse_args()
     if any(f < 100 or f > 350 for f in args.mhz):
         parser.error("MHz must be within 100..350")
+    if os.getenv("SOC_GEMM_DIAGNOSTIC") == "1" and (args.mhz != [250] or args.lanes != [16]):
+        parser.error("F250 diagnostic RTL patch requires --mhz 250 --lanes 16")
     if not shutil.which("vitis_hls"):
         parser.error("load Xilinx 2022.2 first")
     if args.implement:
@@ -93,6 +95,10 @@ def main():
                                                  cosim.read_text(), re.I):
             print("No Verilog PASS in", cosim, flush=True)
             continue
+        if os.getenv("SOC_GEMM_DIAGNOSTIC") == "1":
+            patcher = hw / "gemm/patch_f250_diag_rtl.py"
+            subprocess.run([sys.executable, str(patcher), str(sol / "impl/ip")],
+                           check=True)
         if not run(mhz, lanes, "route"):
             continue
         stem = hw / "out" / ("gemm_" + tag)

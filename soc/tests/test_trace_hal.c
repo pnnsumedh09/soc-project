@@ -1,14 +1,16 @@
+#define _POSIX_C_SOURCE 200809L
 #include "soc_gemv_hal.h"
 #include "soc_swiglu.h"
 #include "soc_trace.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
-    int started, polls, status_reads, valid_reads, writes, timeout, invalid;
-    uint32_t kernel_status;
+    int started, polls, status_reads, valid_reads, writes, timeout, invalid, diag_bad, diag_reads;
+    uint32_t kernel_status, diag_select;
     uint64_t tick;
 } mock;
 
@@ -21,6 +23,10 @@ static uint32_t read32(void *ctx, uint32_t reg) {
     }
     if (reg == SOC_GEMV_REG_STATUS_VALID) { m->valid_reads++; return !m->invalid; }
     if (reg == SOC_GEMV_REG_STATUS) { m->status_reads++; return m->kernel_status; }
+    if (reg == SOC_GEMV_REG_DIAG_DATA) {
+        m->diag_reads++;
+        return m->diag_select == 0 ? (m->diag_bad ? 0u : 0x46324431u) : m->diag_select;
+    }
     assert(0);
     return 0;
 }
@@ -28,6 +34,7 @@ static void write32(void *ctx, uint32_t reg, uint32_t value) {
     mock *m = ctx;
     m->writes++;
     if (reg == SOC_GEMV_REG_CTRL) { assert(value == SOC_GEMV_START); m->started = 1; }
+    if (reg == SOC_GEMV_REG_DIAG_SELECT) m->diag_select = value;
 }
 static uint64_t now(void *ctx) { mock *m = ctx; return ++m->tick; }
 static void barrier(void *ctx) { (void)ctx; }
@@ -63,6 +70,15 @@ int main(void) {
     assert(soc_gemv_hal_run(&hal, &job, 10, &status) == -1 && errno == EPROTO && hal.poisoned);
     memset(&m, 0, sizeof(m)); hal.poisoned = 0; job.n = 0;
     assert(soc_gemv_hal_run(&hal, &job, 10, &status) == -1 && errno == EINVAL && !m.started);
+    job = (soc_gemv_job){0x100000, 0x200000, 0x300000, 0x400000, 1024, 32, 1};
+    assert(setenv("SOC_GEMV_DIAG", "1", 1) == 0);
+    memset(&m, 0, sizeof(m)); hal.poisoned = 0;
+    assert(soc_gemv_hal_run(&hal, &job, 10, &status) == 0);
+    assert(m.diag_reads == 19 && m.diag_select == 18);
+    memset(&m, 0, sizeof(m)); m.diag_bad = 1;
+    assert(soc_gemv_hal_run(&hal, &job, 10, &status) == -1 && errno == EPROTO);
+    assert(m.diag_reads == 19);
+    assert(unsetenv("SOC_GEMV_DIAG") == 0);
     soc_trace_end();
-    puts("trace HAL PASS: N=1/8/9/17, completion, timeout, invalid status, kernel error, shape rejection, register read counts");
+    puts("trace HAL PASS: N=1/8/9/17, completion, timeout, invalid status, kernel error, shape rejection, diagnostic registers");
 }
