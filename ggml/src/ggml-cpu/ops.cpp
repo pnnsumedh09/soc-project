@@ -11,6 +11,7 @@
 #include "soc-neon-kq.h"
 #include "soc-neon-value.h"
 #include "soc-register-value.h"
+#include "soc-register-kq.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -8909,6 +8910,10 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
         soc_register_value_enabled(v->type, DV, neq1, params->nth, ic_end - ic_start);
     std::vector<soc_value_step> * value_steps = register_value ? &soc_value_steps() : nullptr;
     if (value_steps) value_steps->reserve((size_t)(ic_end - ic_start));
+    const bool register_kq = !profile && !params->use_ref &&
+        soc_register_kq_enabled(k->type, DK, neq1, params->nth, ic_end - ic_start, kq_vec_dot);
+    std::vector<soc_kq_step> * kq_steps = register_kq ? &soc_kq_steps() : nullptr;
+    if (kq_steps) kq_steps->reserve((size_t)(ic_end - ic_start));
     int ith = params->ith;
 
     for (int ir = ir0; ir < ir1; ++ir) {
@@ -8951,6 +8956,21 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
 
         const int32_t * rows = kv_rows ? (const int32_t *) ((const char *) kv_rows->data + iq3*kv_rows->nb[1]) : nullptr;
 
+        // Stage only keys that the existing mask/row checks will consume.
+        if (kq_steps) {
+            kq_steps->clear();
+            for (int64_t ic = ic_start; ic < ic_end; ++ic) {
+                const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[ic]) : 0.0f;
+                if (mv == -INFINITY) continue;
+                const int64_t ik1 = rows ? rows[ic] : ic;
+                if (ik1 < 0) continue;
+                const char * key = (const char *) k->data + (ik1*nbk1 + ik2*nbk2 + ik3*nbk3);
+                kq_steps->push_back({(const ggml_fp16_t *) key, 0.0f});
+            }
+            soc_register_kq64((const float *) Q_q, kq_steps->data(), kq_steps->size());
+        }
+        size_t kq_index = 0;
+
         // online softmax / attention
         // loop over n_kv and n_head_kv
         // ref: https://arxiv.org/pdf/2112.05682.pdf
@@ -8972,7 +8992,8 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
             float s; // KQ value
 
             const char * k_data = (const char *) k->data + (ik1*nbk1 + ik2*nbk2 + ik3*nbk3);
-            kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
+            if (kq_steps) s = (*kq_steps)[kq_index++].score;
+            else kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
             timing.mark(phase::kq);
 
             s = s*scale; // scale KQ value

@@ -99,3 +99,35 @@ bash run_register_value.sh
 
 No FPGA reprogramming or CPU frequency change is performed. Timing logs are
 written in /dev/shm and copied beside the package even if a later run fails.
+
+## Board validation reported December 7, 2026
+
+The user supplied a successful board correctness/A/B run at
+`/soc_final/gemm_board/q4-f250-register-value.3kbw3w/register-value.v6jq8_1v`.
+The CPU attention graph tests were bit-identical. Mean of the two runs per mode:
+
+| Per decode graph | Register V off | Register V on |
+| --- | ---: | ---: |
+| Wall | 151.702 ms | 133.484 ms |
+| CPU attention | 73.558 ms | 55.119 ms |
+| FPGA-host | 69.319 ms | 69.487 ms |
+
+Full benchmark.py result at
+`/soc_final/gemm_board/q4-f250-register-value.3kbw3w/full-benchmark.Ce7pjs`:
+
+| Metric | Result |
+| --- | ---: |
+| Quality | 41.0% (20.49/50) |
+| Decode | 9.56 tok/s |
+| Prefill | 10.12 tok/s |
+| TTFT median / p95 | 3413.8 / 4068.5 ms |
+| Prompt / generated tokens | 3827 / 1069 |
+| Wall | 511.83 s |
+| Peak RSS | 1049.9 MB |
+| Exit | 0 |
+
+The scores and token counts match the accepted cached-output benchmark. Decode
+improved 8.0% over 8.85 tok/s. This is the accepted runtime configuration with
+`SOC_ATTN_REGISTER_VALUE=1` and `SOC_GEMV_OUTPUT_CACHEABLE=1`; source defaults
+remain off. Figures are transcribed from user-provided output, not fetched raw
+board artifacts. Preserve this baseline while testing register KQ.
