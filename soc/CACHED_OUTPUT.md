@@ -91,3 +91,29 @@ cacheable output opt-in pending real board correctness and performance results.
 
 The cache model deliberately keeps CPU reads stale until FROM_DEVICE sync. It
 validates application ordering, not the physical board's cache implementation.
+
+## Board validation reported December 7, 2026
+
+The user supplied a successful full `benchmark.py` result with cacheable output
+ON, the F250 burst-write overlay, direct NEON KQ, original V accumulation and
+flash attention ON, one CPU core at 300 MHz:
+
+| Metric | Result |
+| --- | ---: |
+| Quality | 41.0% (20.49/50) |
+| Prefill | 10.14 tok/s |
+| Decode | 8.85 tok/s |
+| TTFT median / p95 | 3407.2 / 4036.3 ms |
+| Prompt / generated tokens | 3827 / 1069 |
+| Wall time | 521.64 s |
+| Peak RSS | 1037.1 MB |
+| Exit | 0 |
+
+Board result: `/soc_final/gemm_board/q4-f250-cached-output.IBuA8O/full-benchmark.qqqBtm`.
+This is the accepted runtime baseline; the source default remains off, so set
+`SOC_GEMV_OUTPUT_CACHEABLE=1` explicitly. These figures are transcribed from
+user-provided output; the raw result files have not been fetched into this branch.
+The full-benchmark comparison with 7.91 tok/s includes burst-write hardware and
+cacheable-output software, not caching alone. A separate controlled A/B found
+169.808 -> 157.675 ms per profiled decode graph, with output-path savings
+explaining approximately 12.25 ms/graph.

@@ -10,6 +10,7 @@
 #include "soc-attn-profile.h"
 #include "soc-neon-kq.h"
 #include "soc-neon-value.h"
+#include "soc-register-value.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -8903,6 +8904,11 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
 
     const bool neon_value = soc_neon_value_enabled(v->type);
     const bool half_accumulator = v->type == GGML_TYPE_F16 && !neon_value;
+    // The inner-pair profiler requires the original interleaved loop. Whole-node timing works for both.
+    const bool register_value = !profile && !params->use_ref && !neon_value &&
+        soc_register_value_enabled(v->type, DV, neq1, params->nth, ic_end - ic_start);
+    std::vector<soc_value_step> * value_steps = register_value ? &soc_value_steps() : nullptr;
+    if (value_steps) value_steps->reserve((size_t)(ic_end - ic_start));
     int ith = params->ith;
 
     for (int ir = ir0; ir < ir1; ++ir) {
@@ -8913,6 +8919,8 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
 
         const uint32_t h = iq2; // head index
         const float slope = (max_bias > 0.0f) ? h < n_head_log2 ? powf(m0, h + 1) : powf(m1, 2*(h - n_head_log2) + 1) : 1.0f;
+
+        if (value_steps) value_steps->clear();
 
         float S = 0.0f;      // sum
         float M = -INFINITY; // maximum KQ value
@@ -8983,14 +8991,15 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
             const char * v_data = ((const char *) v->data + (ik1*nbv1 + iv2*nbv2 + iv3*nbv3));
 
             if (half_accumulator) {
-                if (s > M) {
+                const bool rescale = s > M;
+                if (rescale) {
                     // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
                     M = s;
                     ms = expf(Mold - M);
                     timing.mark(phase::softmax);
 
                     // V = V*expf(Mold - M)
-                    ggml_vec_scale_f16(DV, VKQ16, ms);
+                    if (!register_value) ggml_vec_scale_f16(DV, VKQ16, ms);
                 } else {
                     // no new maximum, ms == 1.0f, vs != 1.0f
                     vs = expf(s - M);
@@ -8998,7 +9007,11 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
                 }
 
                 // V += v*expf(s - M)
-                ggml_vec_mad_f16(DV, VKQ16, (const ggml_fp16_t *) v_data, vs);
+                if (value_steps) {
+                    value_steps->push_back({(const ggml_fp16_t *) v_data, rescale ? ms : -1.0f, vs});
+                } else {
+                    ggml_vec_mad_f16(DV, VKQ16, (const ggml_fp16_t *) v_data, vs);
+                }
             } else {
                 if (s > M) {
                     // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
@@ -9029,6 +9042,8 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
             timing.mark(phase::value);
             S = S*ms + vs; // scale and increment sum with partial sum
         }
+
+        if (value_steps) soc_register_value64(value_steps->data(), value_steps->size(), VKQ16);
 
         if (half_accumulator) {
             for (int64_t d = 0; d < DV; ++d) {
