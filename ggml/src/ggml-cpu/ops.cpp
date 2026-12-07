@@ -8913,7 +8913,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
         soc_register_value_enabled(v->type, DV, neq1, params->nth, ic_end - ic_start);
     const bool vector_exp = soc_vector_exp_enabled(register_value);
     const char * pair_value_flag = std::getenv("SOC_ATTN_PAIR_VALUE");
-    const bool pair_value = register_value && !vector_exp && !write_partials && !sinks &&
+    const bool pair_value = register_value && !vector_exp && !sinks &&
         !(pass_totals && pass_totals->enabled) &&
         neq1 == 1 && neq2 == 16 && nev2 == 8 && rv2 == 2 && nb1 == 64*sizeof(float) &&
         pair_value_flag && std::strcmp(pair_value_flag, "1") == 0;
@@ -8938,10 +8938,18 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
     std::vector<soc_value_step> pending_value_steps;
     std::vector<value_pair_step> pair_steps;
     int pending_ir = -1;
+    float pending_max = -INFINITY;
     float pending_sum = 0.0f;
-    auto write_half_attention = [&](int row, float sum, const ggml_fp16_t * half) {
+    auto write_half_attention = [&](int row, float max, float sum, const ggml_fp16_t * half) {
         float output[64];
         for (int d = 0; d < 64; ++d) output[d] = GGML_CPU_FP16_TO_FP32(half[d]);
+        if (write_partials) {
+            float * partial = partials + row * partial_stride;
+            partial[0] = max;
+            partial[1] = sum;
+            memcpy(partial + 2, output, 64*sizeof(float));
+            return;
+        }
         const float inv = sum == 0.0f ? 0.0f : 1.0f / sum;
         ggml_vec_scale_f32(64, output, inv);
         const int row_i3 = row / (neq2*neq1);
@@ -9122,6 +9130,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
         if (pair_value && value_steps) {
             if (pending_ir < 0 && iq2%2 == 0 && ir+1 < ir1 && iq2+1 < neq2) {
                 pending_value_steps.assign(value_steps->begin(), value_steps->end());
+                pending_max = M;
                 pending_sum = S;
                 pending_ir = ir;
                 continue;
@@ -9145,8 +9154,8 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
                     soc_register_value64(pending_value_steps.data(), pending_value_steps.size(), first_half);
                     soc_register_value64(value_steps->data(), value_steps->size(), VKQ16);
                 }
-                write_half_attention(pending_ir, pending_sum, first_half);
-                write_half_attention(ir, S, VKQ16);
+                write_half_attention(pending_ir, pending_max, pending_sum, first_half);
+                write_half_attention(ir, M, S, VKQ16);
                 pending_ir = -1;
                 passes.mark(soc_attn_pass_totals::value);
                 passes.mark(soc_attn_pass_totals::normalize);
@@ -9660,7 +9669,14 @@ static void ggml_compute_forward_flash_attn_ext_f16(
         float *       chunk_partials = partials_base + ith * partial_size;
 
         if (ic_start < nek1) {
-            for (int64_t q_head = 0; q_head < neq2; q_head++) {
+            const char * pair_value_flag = std::getenv("SOC_ATTN_PAIR_VALUE");
+            const bool group_heads = nth == 1 && neq2 == 16 && nev2 == 8 && DV == 64 &&
+                pair_value_flag && std::strcmp(pair_value_flag, "1") == 0;
+            if (group_heads) {
+                ggml_compute_forward_flash_attn_ext_f16_one_chunk(
+                    params, dst, 0, neq2, ic_start, ic_end,
+                    chunk_partials, partial_stride, timing, &pass_totals);
+            } else for (int64_t q_head = 0; q_head < neq2; q_head++) {
                 ggml_compute_forward_flash_attn_ext_f16_one_chunk(
                     params, dst, q_head, q_head + 1, ic_start, ic_end,
                     chunk_partials, partial_stride, timing, &pass_totals);
