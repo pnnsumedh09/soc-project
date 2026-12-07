@@ -28,6 +28,9 @@ int main(int argc, char ** argv) {
     const bool value_reference = std::getenv("SOC_TEST_VALUE_REFERENCE") && std::atoi(std::getenv("SOC_TEST_VALUE_REFERENCE")) == 1;
     const int dim = std::getenv("SOC_TEST_HEAD_DIM") ? std::atoi(std::getenv("SOC_TEST_HEAD_DIM")) : 64;
     if (dim <= 0) return 2;
+    const int q_heads = std::getenv("SOC_TEST_Q_HEADS") ? std::atoi(std::getenv("SOC_TEST_Q_HEADS")) : 8;
+    const int kv_heads = std::getenv("SOC_TEST_KV_HEADS") ? std::atoi(std::getenv("SOC_TEST_KV_HEADS")) : 4;
+    if (q_heads <= 0 || kv_heads <= 0 || q_heads % kv_heads != 0) return 2;
     const int extra = std::getenv("SOC_TEST_ATTN_EXTRA") ? std::atoi(std::getenv("SOC_TEST_ATTN_EXTRA")) : 0;
     const std::vector<int> lengths = extra == 2 ? std::vector<int>{1, 3, 4, 5, 4097} : std::vector<int>{31, 256, 513};
     ggml_backend_t backend = ggml_backend_cpu_init();
@@ -36,15 +39,15 @@ int main(int argc, char ** argv) {
         for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
             for (int masking : {0, 1, 2}) {
                 ggml_context * ctx = ggml_init({2*1024*1024, nullptr, true});
-                ggml_tensor * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, dim, tokens, 8, 1);
-                ggml_tensor * k = ggml_new_tensor_4d(ctx, type, dim, length, 4, 1);
-                ggml_tensor * v = ggml_new_tensor_4d(ctx, value_reference ? GGML_TYPE_F32 : type, dim, length, 4, 1);
+                ggml_tensor * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, dim, tokens, q_heads, 1);
+                ggml_tensor * k = ggml_new_tensor_4d(ctx, type, dim, length, kv_heads, 1);
+                ggml_tensor * v = ggml_new_tensor_4d(ctx, value_reference ? GGML_TYPE_F32 : type, dim, length, kv_heads, 1);
                 ggml_tensor * mask = masking ? ggml_new_tensor_2d(ctx, GGML_TYPE_F16, length, tokens) : nullptr;
                 ggml_tensor * rows = masking == 2 ? ggml_new_tensor_1d(ctx, GGML_TYPE_I32, length) : nullptr;
                 ggml_tensor * y = rows
                     ? ggml_flash_attn_ext_rows(ctx, q, k, v, mask, rows, 0.125f, extra == 1 && mask ? 2.0f : 0.0f, extra == 1 ? 3.0f : 0.0f)
                     : ggml_flash_attn_ext(ctx, q, k, v, mask, 0.125f, extra == 1 && mask ? 2.0f : 0.0f, extra == 1 ? 3.0f : 0.0f);
-                ggml_tensor * sinks = extra == 1 ? ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8) : nullptr;
+                ggml_tensor * sinks = extra == 1 ? ggml_new_tensor_1d(ctx, GGML_TYPE_F32, q_heads) : nullptr;
                 if (sinks) ggml_flash_attn_ext_add_sinks(y, sinks);
                 ggml_set_name(y, "test.attention");
                 ggml_cgraph * graph = ggml_new_graph(ctx);

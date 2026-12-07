@@ -11,6 +11,7 @@
 #include "soc-neon-kq.h"
 #include "soc-neon-value.h"
 #include "soc-register-value.h"
+#include "soc-paired-value.h"
 #include "soc-register-kq.h"
 #include "soc-vector-exp.h"
 #include "soc-attn-passes.h"
@@ -8911,6 +8912,18 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
     const bool register_value = !profile && !params->use_ref && !neon_value &&
         soc_register_value_enabled(v->type, DV, neq1, params->nth, ic_end - ic_start);
     const bool vector_exp = soc_vector_exp_enabled(register_value);
+    const char * pair_value_flag = std::getenv("SOC_ATTN_PAIR_VALUE");
+    const bool pair_value = register_value && !vector_exp && !write_partials && !sinks &&
+        !(pass_totals && pass_totals->enabled) &&
+        neq1 == 1 && neq2 == 16 && nev2 == 8 && rv2 == 2 && nb1 == 64*sizeof(float) &&
+        pair_value_flag && std::strcmp(pair_value_flag, "1") == 0;
+    if (pair_value) {
+        static const bool announced = [] {
+            std::fprintf(stderr, "soc_attn: paired V64 selected (two query heads per KV head)\n");
+            return true;
+        }();
+        GGML_UNUSED(announced);
+    }
     std::vector<soc_value_step> * value_steps = register_value ? &soc_value_steps() : nullptr;
     if (value_steps) value_steps->reserve((size_t)(ic_end - ic_start));
     const bool register_kq = !profile && !params->use_ref &&
@@ -8921,6 +8934,22 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
     if (kq_steps) kq_steps->reserve((size_t)(ic_end - ic_start));
     soc_attn_pass_sample passes(register_value && register_kq && !vector_exp, pass_totals);
     int ith = params->ith;
+
+    std::vector<soc_value_step> pending_value_steps;
+    std::vector<value_pair_step> pair_steps;
+    int pending_ir = -1;
+    float pending_sum = 0.0f;
+    auto write_half_attention = [&](int row, float sum, const ggml_fp16_t * half) {
+        float output[64];
+        for (int d = 0; d < 64; ++d) output[d] = GGML_CPU_FP16_TO_FP32(half[d]);
+        const float inv = sum == 0.0f ? 0.0f : 1.0f / sum;
+        ggml_vec_scale_f32(64, output, inv);
+        const int row_i3 = row / (neq2*neq1);
+        const int row_i2 = (row - row_i3*neq2*neq1) / neq1;
+        const int row_i1 = row - row_i3*neq2*neq1 - row_i2*neq1;
+        memcpy((char *) dst->data + (row_i3*ne2*ne1 + row_i2 + row_i1*ne1)*nb1,
+               output, nb1);
+    };
 
     for (int ir = ir0; ir < ir1; ++ir) {
         // q indices
@@ -9090,6 +9119,40 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
 
         passes.mark(soc_attn_pass_totals::softmax_stage);
         if (vector_exp) S = soc_resolve_exp_steps(value_steps->data(), value_steps->size());
+        if (pair_value && value_steps) {
+            if (pending_ir < 0 && iq2%2 == 0 && ir+1 < ir1 && iq2+1 < neq2) {
+                pending_value_steps.assign(value_steps->begin(), value_steps->end());
+                pending_sum = S;
+                pending_ir = ir;
+                continue;
+            }
+            if (pending_ir == ir-1) {
+                bool aligned = pending_value_steps.size() == value_steps->size();
+                for (size_t i = 0; aligned && i < value_steps->size(); ++i) {
+                    aligned = pending_value_steps[i].value == (*value_steps)[i].value;
+                }
+                ggml_fp16_t first_half[64];
+                if (aligned) {
+                    pair_steps.clear();
+                    pair_steps.reserve(value_steps->size());
+                    for (size_t i = 0; i < value_steps->size(); ++i) {
+                        const soc_value_step & a = pending_value_steps[i];
+                        const soc_value_step & b = (*value_steps)[i];
+                        pair_steps.push_back({a.value, {a.scale,b.scale}, {a.weight,b.weight}});
+                    }
+                    paired_value64(pair_steps.data(), pair_steps.size(), first_half, VKQ16);
+                } else {
+                    soc_register_value64(pending_value_steps.data(), pending_value_steps.size(), first_half);
+                    soc_register_value64(value_steps->data(), value_steps->size(), VKQ16);
+                }
+                write_half_attention(pending_ir, pending_sum, first_half);
+                write_half_attention(ir, S, VKQ16);
+                pending_ir = -1;
+                passes.mark(soc_attn_pass_totals::value);
+                passes.mark(soc_attn_pass_totals::normalize);
+                continue;
+            }
+        }
         if (value_steps) soc_register_value64(value_steps->data(), value_steps->size(), VKQ16);
 
         passes.mark(soc_attn_pass_totals::value);
