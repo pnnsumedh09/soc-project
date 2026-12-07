@@ -378,6 +378,7 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
 #endif
                    int64_t columns64, const void *x, float *y, soc_vec_dot_fn ref_vec_dot)
 {
+    soc_decode_profile_mark(SOC_DP_DISPATCH);
     int own_trace = soc_trace_enabled() && !soc_trace_id();
     if (own_trace) soc_trace_begin();
     soc_trace_log("SOC_ENTRY", "mode=%s M=%lld K=%lld N=%lld", columns64 == 1 ? "GEMV" : "GEMM",
@@ -413,6 +414,7 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
     soc_trace_log("ENGINE_LOCK_ACQUIRED", "serialized_backend=1");
 
     slot_t *s = lookup(w, NULL, w_row_stride, rows, nb, columns);
+    soc_decode_profile_mark(SOC_DP_CACHE_DONE);
     int rc = -1;
     if (s && s->state == SLOT_READY) {
         soc_trace_log("BACKEND_SUBMIT", "backend=%s mode=%s M=%u K=%u N=%u", g_be->name,
@@ -476,11 +478,13 @@ int soc_try_swiglu(const void *gate, const void *up, size_t stride, int64_t rows
         k < 1 || k % SOC_QK || k/SOC_QK > 152 || columns < 1 || columns > SOC_GEMM_MAX_COLUMNS ||
         stride < (size_t)(k/SOC_QK)*SOC_WEIGHT_BLOCK_BYTES) return 0;
 
+    soc_decode_profile_mark(SOC_DP_DISPATCH);
     uint32_t nb = (uint32_t)(k/SOC_QK);
     soc_trace_log("SWIGLU_ENTER", "rows_per_matrix=%lld K=%lld N=%lld gate=%p up=%p",
                   (long long)rows, (long long)k, (long long)columns, gate, up);
     pthread_mutex_lock(&g_lock);
     slot_t *s = lookup(gate, up, stride, (uint32_t)rows*2, nb, (uint32_t)columns);
+    soc_decode_profile_mark(SOC_DP_CACHE_DONE);
     // A graph allocator may reuse a dead input buffer for GLU output.
     // Keep it intact on a failed verification so the original ops can run.
     size_t bytes = (size_t)columns * rows * sizeof(float);

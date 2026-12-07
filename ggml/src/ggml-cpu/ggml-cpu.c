@@ -1385,6 +1385,13 @@ void ggml_compute_forward_mul_mat(
 UseGgmlGemm1:;
 #endif
 
+#ifdef GGML_SOC_GEMV
+    if (ith == 0 && nth == 1 && ne11 == 1 && soc_decode_profile_enabled() &&
+        !ggml_soc_gemv_rejection(params, src0, src1, dst)) {
+        soc_decode_profile_begin(src0->name, (uint32_t)ne01, (uint32_t)(ne00 / QK8_0), 1, 0);
+    }
+#endif
+
     if (src1->type != vec_dot_type) {
         char * wdata = params->wdata;
 
@@ -1436,6 +1443,10 @@ UseGgmlGemm1:;
     #endif
     }
 
+#ifdef GGML_SOC_GEMV
+    if (ith == 0) soc_decode_profile_mark(SOC_DP_QUANT_DONE);
+#endif
+
     if (ith == 0) {
         // Every thread starts at ith, so the first unprocessed chunk is nth.  This save a bit of coordination right at the start.
         atomic_store_explicit(&params->threadpool->current_chunk, nth, memory_order_relaxed);
@@ -1462,10 +1473,12 @@ UseGgmlGemm1:;
                           (soc_vec_dot_fn) type_traits_cpu[GGML_TYPE_Q8_0].vec_dot);
 #endif
             soc_trace_log("HOOK_RETURN", "result_available=1 see BACKEND_SUCCESS or CPU_FALLBACK for execution location");
+            soc_decode_profile_end();
         }
         ggml_barrier(params->threadpool);
         return;
     }
+    if (ith == 0) soc_decode_profile_end();
     if (ith == 0) soc_trace_log("CPU_PATH", "reason=%s weight=%s actual_type=%s expected_type=%s",
                               soc_rejection, src0->name, ggml_type_name(src0->type), ggml_type_name(GGML_SOC_GEMM_WEIGHT_TYPE));
 #endif
@@ -3215,13 +3228,18 @@ static int ggml_cpu_try_fuse_ops(
 
             const size_t stride = ggml_row_size(GGML_TYPE_Q8_0, x->ne[0]);
             if (!params->wdata || params->wsize < stride*x->ne[1]) return 0;
+            soc_decode_profile_begin(a->name, (uint32_t)(2*a->ne[1]),
+                                     (uint32_t)(a->ne[0] / QK8_0), (uint32_t)x->ne[1], 1);
             for (int64_t col = 0; col < x->ne[1]; ++col) {
                 type_traits_cpu[GGML_TYPE_Q8_0].from_float(
                     (const float *)x->data + col*x->ne[0],
                     (char *)params->wdata + col*stride, x->ne[0]);
             }
-            if (soc_try_swiglu(a->data, b->data, a->nb[1], a->ne[1], a->ne[0],
-                               x->ne[1], params->wdata, glu->data)) return 2;
+            soc_decode_profile_mark(SOC_DP_QUANT_DONE);
+            int fused_ok = soc_try_swiglu(a->data, b->data, a->nb[1], a->ne[1], a->ne[0],
+                                         x->ne[1], params->wdata, glu->data);
+            soc_decode_profile_end();
+            if (fused_ok) return 2;
         }
     }
 #endif

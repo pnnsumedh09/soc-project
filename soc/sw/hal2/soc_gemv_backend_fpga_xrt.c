@@ -387,13 +387,16 @@ static int run_job(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, 
                                            (unsigned long long)q, (unsigned long long)s);
     soc_trace_log("XRT_WORK_BUFFERS", "activation_bytes=%zu output_bytes=%zu", xb, yb);
     if (ensure_work_buffers(xb, yb)) return -1;
+    soc_decode_profile_mark(SOC_DP_BUFFERS);
     uint64_t tick = profile_start();
     memcpy(g.x->cpu, x, xb);
     soc_trace_log("ACTIVATION_COPY_DONE", "bytes=%zu bo=%u", xb, g.x->bo);
     profile_end(PROFILE_X_COPY, tick);
+    soc_decode_profile_mark(SOC_DP_X_COPY);
     tick = profile_start();
     int sync_rc = synchronize(g.x, XCL_BO_SYNC_BO_TO_DEVICE, xb);
     profile_end(PROFILE_X_SYNC, tick);
+    soc_decode_profile_mark(SOC_DP_X_SYNC);
     if (sync_rc) return -1;
     soc_gemv_job job = {q, s, g.x->device, g.y->device, m->rows, m->nb, wire_n};
     tick = profile_start();
@@ -403,10 +406,12 @@ static int run_job(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, 
     uint32_t status = UINT32_MAX;
     soc_trace_log("HAL_SUBMIT", "mode=%s", columns == 1 ? "GEMV" : "GEMM");
     tick = profile_start();
+    soc_decode_profile_mark(SOC_DP_HAL_BEGIN);
     int rc = soc_gemv_hal_run(&g.hal, &job, g.timeout, &status);
     int saved = errno;
     soc_trace_log("HAL_RETURN", "rc=%d errno=%d kernel_status=%u poisoned=%d", rc, rc ? saved : 0, status, g.hal.poisoned);
     profile_end(PROFILE_HAL, tick);
+    soc_decode_profile_mark(SOC_DP_HAL_END);
     if (g.hal.poisoned) quarantine();
     tick = profile_start();
     uint32_t ctrl = read32(NULL, SOC_GEMV_REG_CTRL);
@@ -419,25 +424,31 @@ static int run_job(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, 
     profile_end(PROFILE_OWNERSHIP, tick);
     if (rc) { errno = saved; return -1; }
     tick = profile_start();
+    soc_decode_profile_mark(SOC_DP_Y_SYNC_BEGIN);
     sync_rc = synchronize(g.y, XCL_BO_SYNC_BO_FROM_DEVICE, yb);
     profile_end(PROFILE_Y_SYNC, tick);
+    soc_decode_profile_mark(SOC_DP_Y_SYNC);
     if (sync_rc) return -1;
     tick = profile_start();
     memcpy(y, g.y->cpu, yb);
     soc_trace_log("OUTPUT_COPY_DONE", "bytes=%zu outputs=%zu result_in_ggml_memory=1", yb, yb / sizeof(float));
     profile_end(PROFILE_Y_COPY, tick);
+    soc_decode_profile_mark(SOC_DP_Y_COPY);
     return 0;
 }
 static int run_backend(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, float *y,
                        uint32_t columns) {
-    if (!g.profile) return run_job(m, q, s, x, y, columns);
-    uint64_t start = now_ns(NULL);
+    soc_decode_profile_mark(SOC_DP_BACKEND);
+    uint64_t start = g.profile ? now_ns(NULL) : 0;
     int rc = run_job(m, q, s, x, y, columns);
     int saved = errno;
-    g.run_ns += now_ns(NULL) - start;
-    ++g.attempts;
-    if (rc) ++g.failed;
-    else ++g.successful;
+    soc_decode_profile_backend_end(rc);
+    if (g.profile) {
+        g.run_ns += now_ns(NULL) - start;
+        ++g.attempts;
+        if (rc) ++g.failed;
+        else ++g.successful;
+    }
     errno = saved;
     return rc;
 }
