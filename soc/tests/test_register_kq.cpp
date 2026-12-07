@@ -51,12 +51,12 @@ int main() {
     std::vector<soc_kq_step> steps;
     for (int n : {1,3,16,31,256,513,4096}) {
         steps.clear();
-        for (int i=0;i<n;++i) steps.push_back({keys.data()+1+65*(n-1-i),0});
+        for (int i=0;i<n;++i) steps.push_back({keys.data()+1+65*(n-1-i),nullptr,0,0});
         check(query+1,steps);
     }
     for (unsigned i=0;i<65536;++i) keys[i+1]=(ggml_fp16_t)i;
     steps.clear();
-    for (int i=0;i<1024;++i) steps.push_back({keys.data()+1+64*i,0});
+    for (int i=0;i<1024;++i) steps.push_back({keys.data()+1+64*i,nullptr,0,0});
     check(query+1,steps);
     for (float & q:query) q=0.0f;
     check(query+1,steps);

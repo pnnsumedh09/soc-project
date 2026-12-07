@@ -8915,6 +8915,8 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
     if (value_steps) value_steps->reserve((size_t)(ic_end - ic_start));
     const bool register_kq = !profile && !params->use_ref &&
         soc_register_kq_enabled(k->type, DK, neq1, params->nth, ic_end - ic_start, kq_vec_dot);
+    const char * stage_kv_flag = std::getenv("SOC_ATTN_STAGE_KV");
+    const bool stage_kv = register_kq && (!stage_kv_flag || std::strcmp(stage_kv_flag, "0") != 0);
     std::vector<soc_kq_step> * kq_steps = register_kq ? &soc_kq_steps() : nullptr;
     if (kq_steps) kq_steps->reserve((size_t)(ic_end - ic_start));
     soc_attn_pass_sample passes(register_value && register_kq && !vector_exp, pass_totals);
@@ -8971,7 +8973,8 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
                 const int64_t ik1 = rows ? rows[ic] : ic;
                 if (ik1 < 0) continue;
                 const char * key = (const char *) k->data + (ik1*nbk1 + ik2*nbk2 + ik3*nbk3);
-                kq_steps->push_back({(const ggml_fp16_t *) key, 0.0f});
+                const char * value = stage_kv ? (const char *) v->data + (ik1*nbv1 + iv2*nbv2 + iv3*nbv3) : nullptr;
+                kq_steps->push_back({(const ggml_fp16_t *) key, value, mv, 0.0f});
             }
             passes.mark(soc_attn_pass_totals::key_stage);
             soc_register_kq64((const float *) Q_q, kq_steps->data(), kq_steps->size());
@@ -8983,15 +8986,17 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
         // loop over n_kv and n_head_kv
         // ref: https://arxiv.org/pdf/2112.05682.pdf
 
-        for (int64_t ic = ic_start; ic < ic_end; ++ic) {
-            const float mv = mp ? slope*GGML_CPU_FP16_TO_FP32(mp[ic]) : 0.0f;
-            if (mv == -INFINITY) {
+        const int64_t pair_count = stage_kv ? (int64_t) kq_steps->size() : ic_end - ic_start;
+        for (int64_t pair = 0; pair < pair_count; ++pair) {
+            const int64_t ic = ic_start + pair;
+            const float mv = stage_kv ? (*kq_steps)[pair].mask : mp ? slope*GGML_CPU_FP16_TO_FP32(mp[ic]) : 0.0f;
+            if (!stage_kv && mv == -INFINITY) {
                 timing.skip(true);
                 continue;
             }
 
-            const int64_t ik1 = rows ? rows[ic] : ic;
-            if (ik1 < 0) {
+            const int64_t ik1 = stage_kv ? 0 : rows ? rows[ic] : ic;
+            if (!stage_kv && ik1 < 0) {
                 timing.skip(false);
                 continue;
             }
@@ -8999,9 +9004,11 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
             timing.begin_pair();
             float s; // KQ value
 
-            const char * k_data = (const char *) k->data + (ik1*nbk1 + ik2*nbk2 + ik3*nbk3);
             if (kq_steps) s = (*kq_steps)[kq_index++].score;
-            else kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
+            else {
+                const char * k_data = (const char *) k->data + (ik1*nbk1 + ik2*nbk2 + ik3*nbk3);
+                kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
+            }
             timing.mark(phase::kq);
 
             s = s*scale; // scale KQ value
@@ -9017,7 +9024,8 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
             float ms = 1.0f; // upon new higher max val, scale VKQ and KQ sum with this value
             float vs = 1.0f; // post-softmax KQ value, expf(s - M)
 
-            const char * v_data = ((const char *) v->data + (ik1*nbv1 + iv2*nbv2 + iv3*nbv3));
+            const char * v_data = stage_kv ? (*kq_steps)[pair].value :
+                (const char *) v->data + (ik1*nbv1 + iv2*nbv2 + iv3*nbv3);
 
             if (vector_exp) {
                 const bool rescale = s > M;

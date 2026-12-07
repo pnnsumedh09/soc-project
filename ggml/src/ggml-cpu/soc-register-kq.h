@@ -4,6 +4,8 @@
 
 struct soc_kq_step {
     const ggml_fp16_t * key;
+    const char * value;
+    float mask;
     float score;
 };
 
