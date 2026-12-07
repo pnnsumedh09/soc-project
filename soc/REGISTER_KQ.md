@@ -85,3 +85,14 @@ bash run_register_kq.sh
 
 No FPGA reprogramming or CPU frequency changes are performed. Logs start in
 /dev/shm and are copied beside the installed package on completion or failure.
+
+## Full board benchmark, December 7, 2026
+
+User-reported result: `/soc_final/gemm_board/q4-f250-register-kq.6qYDwa/full-benchmark.rXtzb0`.
+Same F250 co16_bw overlay, one CPU core at 300 MHz, cached output, direct NEON KQ, register V and register KQ enabled; original V rounding and flash attention retained.
+
+- Quality 41.0%, score 20.49/50; section scores 10.5%, 49.5%, 85.0%.
+- Decode 9.60 tok/s, prefill 10.14 tok/s; prompt/generated tokens 3827/1069.
+- Wall 510.61 s, load 16.49 s, peak RSS 1044.7 MB; TTFT median/p95 3411.5/4091.0 ms; exit 0.
+- Prior register V baseline: 9.56 tok/s, 41.0%, 511.83 s. The single-run decode increase is only 0.4%; the diagnostic A/B also showed a small gain.
+- This is the latest validated software configuration, not evidence for any subsequent approximation.

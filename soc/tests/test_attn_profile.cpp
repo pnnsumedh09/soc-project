@@ -28,9 +28,11 @@ int main(int argc, char ** argv) {
     const bool value_reference = std::getenv("SOC_TEST_VALUE_REFERENCE") && std::atoi(std::getenv("SOC_TEST_VALUE_REFERENCE")) == 1;
     const int dim = std::getenv("SOC_TEST_HEAD_DIM") ? std::atoi(std::getenv("SOC_TEST_HEAD_DIM")) : 64;
     if (dim <= 0) return 2;
+    const int extra = std::getenv("SOC_TEST_ATTN_EXTRA") ? std::atoi(std::getenv("SOC_TEST_ATTN_EXTRA")) : 0;
+    const std::vector<int> lengths = extra == 2 ? std::vector<int>{1, 3, 4, 5, 4097} : std::vector<int>{31, 256, 513};
     ggml_backend_t backend = ggml_backend_cpu_init();
     ggml_backend_cpu_set_n_threads(backend, threads);
-    for (int length : {31, 256, 513}) {
+    for (int length : lengths) {
         for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
             for (int masking : {0, 1, 2}) {
                 ggml_context * ctx = ggml_init({2*1024*1024, nullptr, true});
@@ -40,16 +42,19 @@ int main(int argc, char ** argv) {
                 ggml_tensor * mask = masking ? ggml_new_tensor_2d(ctx, GGML_TYPE_F16, length, tokens) : nullptr;
                 ggml_tensor * rows = masking == 2 ? ggml_new_tensor_1d(ctx, GGML_TYPE_I32, length) : nullptr;
                 ggml_tensor * y = rows
-                    ? ggml_flash_attn_ext_rows(ctx, q, k, v, mask, rows, 0.125f, 0, 0)
-                    : ggml_flash_attn_ext(ctx, q, k, v, mask, 0.125f, 0, 0);
+                    ? ggml_flash_attn_ext_rows(ctx, q, k, v, mask, rows, 0.125f, extra == 1 && mask ? 2.0f : 0.0f, extra == 1 ? 3.0f : 0.0f)
+                    : ggml_flash_attn_ext(ctx, q, k, v, mask, 0.125f, extra == 1 && mask ? 2.0f : 0.0f, extra == 1 ? 3.0f : 0.0f);
+                ggml_tensor * sinks = extra == 1 ? ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8) : nullptr;
+                if (sinks) ggml_flash_attn_ext_add_sinks(y, sinks);
                 ggml_set_name(y, "test.attention");
                 ggml_cgraph * graph = ggml_new_graph(ctx);
                 ggml_build_forward_expand(graph, y);
                 ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
                 fill(q, 1); fill(k, 7); fill(v, 11, value_reference && type == GGML_TYPE_F16);
+                if (sinks) fill(sinks, 19);
                 if (mask) {
                     std::vector<ggml_fp16_t> values(length*tokens);
-                    for (int i = 0; i < length*tokens; ++i) values[i] = ggml_fp32_to_fp16(i % 5 == 0 ? -INFINITY : 0);
+                    for (int i = 0; i < length*tokens; ++i) values[i] = ggml_fp32_to_fp16(extra == 1 && masking == 1 ? -INFINITY : i % 5 == 0 ? -INFINITY : extra == 1 ? -0.125f*(i%3) : 0);
                     ggml_backend_tensor_set(mask, values.data(), 0, ggml_nbytes(mask));
                 }
                 if (rows) {

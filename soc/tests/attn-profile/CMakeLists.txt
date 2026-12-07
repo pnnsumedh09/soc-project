@@ -36,3 +36,8 @@ add_executable(test-register-kq ../test_register_kq.cpp)
 target_include_directories(test-register-kq PRIVATE "${REPO}/ggml/src" "${REPO}/ggml/src/ggml-cpu")
 target_link_libraries(test-register-kq PRIVATE ggml ggml-cpu)
 target_compile_features(test-register-kq PRIVATE cxx_std_11)
+
+add_executable(test-vector-exp ../test_vector_exp.cpp)
+target_include_directories(test-vector-exp PRIVATE "${REPO}/ggml/src" "${REPO}/ggml/src/ggml-cpu")
+target_link_libraries(test-vector-exp PRIVATE ggml ggml-cpu)
+target_compile_features(test-vector-exp PRIVATE cxx_std_11)

@@ -12,6 +12,7 @@
 #include "soc-neon-value.h"
 #include "soc-register-value.h"
 #include "soc-register-kq.h"
+#include "soc-vector-exp.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -8908,6 +8909,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
     // The inner-pair profiler requires the original interleaved loop. Whole-node timing works for both.
     const bool register_value = !profile && !params->use_ref && !neon_value &&
         soc_register_value_enabled(v->type, DV, neq1, params->nth, ic_end - ic_start);
+    const bool vector_exp = soc_vector_exp_enabled(register_value);
     std::vector<soc_value_step> * value_steps = register_value ? &soc_value_steps() : nullptr;
     if (value_steps) value_steps->reserve((size_t)(ic_end - ic_start));
     const bool register_kq = !profile && !params->use_ref &&
@@ -9011,6 +9013,14 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
 
             const char * v_data = ((const char *) v->data + (ik1*nbv1 + iv2*nbv2 + iv3*nbv3));
 
+            if (vector_exp) {
+                const bool rescale = s > M;
+                if (rescale) M = s;
+                value_steps->push_back({(const ggml_fp16_t *) v_data, rescale ? 0.0f : -1.0f,
+                                       rescale ? Mold - M : s - M});
+                continue;
+            }
+
             if (half_accumulator) {
                 const bool rescale = s > M;
                 if (rescale) {
@@ -9064,6 +9074,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
             S = S*ms + vs; // scale and increment sum with partial sum
         }
 
+        if (vector_exp) S = soc_resolve_exp_steps(value_steps->data(), value_steps->size());
         if (value_steps) soc_register_value64(value_steps->data(), value_steps->size(), VKQ16);
 
         if (half_accumulator) {
