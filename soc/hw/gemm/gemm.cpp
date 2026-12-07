@@ -553,13 +553,67 @@ swiglu_packets:
 }
 #endif
 
-static void write_shared_outputs(
+static void write_decode_outputs(
                  hls::stream<shared_output_packet> &output_fifo,
-                 float *y,
-                 uint32_t packets) {
+                 float *y, uint32_t m, bool fused) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS INLINE off
 #endif
+decode_output_groups:
+    for (uint32_t row_base = 0; row_base < m; row_base += SOC_GEMM_HW_N_TILE) {
+        float values[SOC_GEMM_HW_N_TILE];
+        bool valid[SOC_GEMM_HW_N_TILE];
+        uint32_t rows = m - row_base;
+        if (rows > SOC_GEMM_HW_N_TILE) rows = SOC_GEMM_HW_N_TILE;
+        uint32_t count = fused ? rows / 2 : rows;
+        uint32_t base = fused ? row_base / 2 : row_base;
+        bool all_valid = true;
+    collect_decode_outputs:
+        for (uint32_t lane = 0; lane < SOC_GEMM_HW_N_TILE; ++lane) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS PIPELINE II=1
+#endif
+            // Drain padded rows and discarded gate packets as well.
+            shared_output_packet p = output_fifo.read();
+            if (!fused || (lane & 1u)) {
+                uint32_t slot = fused ? lane / 2 : lane;
+                values[slot] = p.value;
+                valid[slot] = p.valid;
+                if (lane < rows && !p.valid) all_valid = false;
+            }
+        }
+        if (all_valid) {
+        write_decode_burst:
+            for (uint32_t i = 0; i < count; ++i) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS PIPELINE II=1
+#endif
+                y[base + i] = values[i];
+            }
+        } else {
+            // Preserve untouched outputs when invalid scales suppress a row.
+        write_decode_invalid:
+            for (uint32_t i = 0; i < count; ++i) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS PIPELINE II=1
+#endif
+                if (valid[i]) y[base + i] = values[i];
+            }
+        }
+    }
+}
+
+static void write_shared_outputs(
+                 hls::stream<shared_output_packet> &output_fifo,
+                 float *y,
+                 uint32_t packets, uint32_t m, bool fused, bool decode) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS INLINE off
+#endif
+    if (decode) {
+        write_decode_outputs(output_fifo, y, m, fused);
+        return;
+    }
 write_shared_output_packets:
     for (uint32_t i = 0; i < packets; ++i) {
 #ifndef SOC_GEMM_HW_HOST
@@ -634,9 +688,9 @@ static void run_shared_dataflow(
 #pragma HLS STREAM variable=final_fifo depth=16
 #endif
     apply_swiglu(output_fifo, final_fifo, output_packets, fused, row_interleaved);
-    write_shared_outputs(final_fifo, y, output_packets);
+    write_shared_outputs(final_fifo, y, output_packets, m, fused, row_interleaved);
 #else
-    write_shared_outputs(output_fifo, y, output_packets);
+    write_shared_outputs(output_fifo, y, output_packets, m, false, row_interleaved);
 #endif
 }
 

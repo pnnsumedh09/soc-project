@@ -271,10 +271,14 @@ int main() {
     run_shape(32, 144, 1, false, true);
     run_shape(33, 144, 1, false, true);
     run_shape(34, 32, 1, true, true);
+    run_shape(16, 32, 1, true, true);
+    run_shape(18, 32, 1, true, true);
+    run_shape(32, 32, 1, true, true);
     run_shape(32, 144, 1, true, true);
 #ifdef SOC_GEMM_HW_HOST
     run_shape(1024, 32, 1, false, true);
     run_shape(1024, 144, 1, false, true);
+    run_shape(9216, 32, 1, true, true);
 #endif
 #endif
     bad_shapes();
