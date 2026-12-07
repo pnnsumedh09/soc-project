@@ -39,6 +39,7 @@ with tempfile.TemporaryDirectory(prefix='soc-decode-phases-') as temp:
         assert int(r['activation_sync_ns']) >= 1000000
         assert int(r['output_sync_ns']) >= 2000000
         assert int(r['poll_wait_ns']) >= 3000000 and r['polls'] == '1'
+    assert int(rows[1]['output_prepare_ns']) >= 1000000
     assert rows[2]['rc'] == '-1' and rows[2]['poll_wait_ns'] == '-1'
     clean = Path(temp) / 'successful.csv'
     with clean.open('w') as stream:

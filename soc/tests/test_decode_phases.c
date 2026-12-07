@@ -37,6 +37,7 @@ static void run_case(unsigned columns, int fused, int fail_sync) {
     buffer sb = {.cpu=scale, .device=0x20000, .bytes=sizeof(scale)};
     buffer xb = {.cpu=dma_x, .device=0x30000, .bytes=sizeof(dma_x)};
     buffer yb = {.cpu=dma_y, .device=0x40000, .bytes=sizeof(dma_y)};
+    yb.flags = fused ? XCL_BO_FLAGS_CACHEABLE : 0;
     qb.next = &sb; sb.next = &xb; xb.next = &yb;
     g.buffers = &qb; g.x = &xb; g.y = &yb;
     g.x_capacity = xb.bytes; g.y_capacity = yb.bytes;

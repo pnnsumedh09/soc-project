@@ -43,6 +43,8 @@ def summarize(path, drop=2, last=32):
         quant = mean(rows, 'quantize')
         cache = mean(rows, 'cache_lookup')
         copy = mean(rows, 'activation_copy', 'activation_sync', 'output_sync', 'output_copy')
+        if 'output_prepare_ns' in rows[0]:
+            copy += mean(rows, 'output_prepare')
         submit = mean(rows, 'register_submit', 'completion_status', 'ownership_before', 'ownership_after')
         poll = mean(rows, 'poll_wait')
         other = total - quant - cache - copy - submit - poll

@@ -273,7 +273,7 @@ static _Thread_local struct {
 } decode_sample;
 static const char *decode_phase_names[SOC_DP_POINTS - 1] = {
     "quantize", "dispatch_pre", "cache_lookup", "backend_entry", "buffer_setup",
-    "activation_copy", "activation_sync", "ownership_before", "register_submit",
+    "activation_copy", "activation_sync", "output_prepare", "ownership_before", "register_submit",
     "poll_wait", "completion_status", "ownership_after", "output_sync",
     "output_copy", "backend_tail", "dispatch_tail"
 };

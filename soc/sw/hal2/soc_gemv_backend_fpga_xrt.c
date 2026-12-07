@@ -7,6 +7,7 @@
 #include "soc_gemv_hal.h"
 #include "soc_trace.h"
 #include <xrt.h>
+#include <xrt_mem.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -24,10 +25,11 @@ typedef struct buffer {
     void *cpu;
     uint64_t device;
     size_t bytes;
+    unsigned flags;
 } buffer;
 
 enum {
-    PROFILE_X_COPY, PROFILE_X_SYNC,
+    PROFILE_X_COPY, PROFILE_X_SYNC, PROFILE_Y_PREPARE,
     PROFILE_OWNERSHIP, PROFILE_HAL, PROFILE_Y_SYNC, PROFILE_Y_COPY, PROFILE_PHASES
 };
 
@@ -49,7 +51,7 @@ static struct {
     volatile uint32_t *registers;
     soc_gemv_hal hal;
     uint64_t timeout;
-    int profile;
+    int profile, output_cacheable;
     uint64_t attempts, successful, failed, run_ns, phase_ns[PROFILE_PHASES];
 } g = {.control_fd = -1, .lock = -1};
 
@@ -111,7 +113,7 @@ static void profile_end(unsigned phase, uint64_t start) {
 static void print_profile(void) {
     if (!g.profile || !g.attempts) return;
     static const char *names[] = {
-        "activation_copy", "activation_sync",
+        "activation_copy", "activation_sync", "output_prepare",
         "ownership_checks", "hal_submit_wait", "output_sync", "output_copy"
     };
     soc_trace_printf("soc_gemv XRT profile: attempts=%llu successful=%llu failed=%llu\n",
@@ -158,14 +160,15 @@ static void release(buffer *b) {
     g.used -= b->bytes;
     free(b);
 }
-static int allocate_buffer(size_t bytes, buffer **out) {
+static int allocate_buffer(size_t bytes, unsigned flags, buffer **out) {
     soc_trace_log("XRT_ALLOC_BEGIN", "requested_bytes=%zu used_bytes=%zu", bytes, g.used);
     if (!bytes || bytes > SIZE_MAX - 4095) return fail(EINVAL);
     bytes = (bytes + 4095) & ~(size_t)4095;
     buffer *b = calloc(1, sizeof(*b));
     if (!b) return soc_trace_fail("XRT_ALLOC_METADATA_ERROR", errno, "bytes=%zu", bytes);
-    /* Bank 0, default BO flags: the same allocation mode as PYNQ allocate. */
-    b->bo = g.alloc(g.device, bytes, 0, 0);
+    /* Bank 0; only the output work buffer may request CPU caching. */
+    b->flags = flags;
+    b->bo = g.alloc(g.device, bytes, 0, flags);
     if (b->bo >= 0x80000000u) {
         soc_trace_fail("XRT_ALLOC_BO_ERROR", ENOMEM, "bo=0x%x bytes=%zu xrt_errno=%d", b->bo, bytes, errno);
         free(b); return -1;
@@ -182,6 +185,14 @@ static int allocate_buffer(size_t bytes, buffer **out) {
         soc_trace_fail("XRT_BO_PROPERTIES_ERROR", EINVAL, "bo=%u rc=%d address=0x%llx size=%llu requested=%zu required_DDR_end=0x80000000",
                        b->bo, rc, (unsigned long long)properties.paddr, (unsigned long long)properties.size, bytes);
         g.free(g.device, b->bo); free(b); errno = EINVAL; return -1;
+    }
+    if (flags & XCL_BO_FLAGS_CACHEABLE) {
+        soc_trace_printf("soc_gemv XRT output BO: requested_flags=0x%x reported_flags=0x%x bytes=%zu\n",
+                         flags, properties.flags, bytes);
+        /* Properties report user flags, not the actual page-table attributes. */
+        if (!(properties.flags & XCL_BO_FLAGS_CACHEABLE)) {
+            g.free(g.device, b->bo); free(b); return fail(ENOTSUP);
+        }
     }
     b->bytes = (size_t)properties.size;
     b->device = properties.paddr;
@@ -216,14 +227,14 @@ static int synchronize(buffer *b, enum xclBOSyncDirection direction, size_t byte
 static int ensure_work_buffers(size_t xb, size_t yb) {
     if (xb > g.x_capacity) {
         buffer *next;
-        if (allocate_buffer(xb, &next)) return -1;
+        if (allocate_buffer(xb, 0, &next)) return -1;
         if (g.x) release(g.x);
         g.x = next;
         g.x_capacity = next->bytes;
     }
     if (yb > g.y_capacity) {
         buffer *next;
-        if (allocate_buffer(yb, &next)) return -1;
+        if (allocate_buffer(yb, g.output_cacheable ? XCL_BO_FLAGS_CACHEABLE : 0, &next)) return -1;
         if (g.y) release(g.y);
         g.y = next;
         g.y_capacity = next->bytes;
@@ -272,6 +283,10 @@ static int init_backend(void) {
         soc_trace_fail("XRT_TIMEOUT_CONFIG_ERROR", EINVAL, "value=%s allowed_ms=1..600000", setting("SOC_GEMV_TIMEOUT_MS", "10000"));
         goto bad;
     }
+    stage = "parse_output_cacheable";
+    const char *cached = setting("SOC_GEMV_OUTPUT_CACHEABLE", "0");
+    if (strcmp(cached, "0") && strcmp(cached, "1")) { errno = EINVAL; goto bad; }
+    g.output_cacheable = !strcmp(cached, "1");
     g.timeout = timeout * 1000000ull;
     stage = "open_lock_file";
     soc_trace_log("XRT_INIT_STEP", "step=%s path=%s", stage, lock_path);
@@ -338,7 +353,7 @@ static int init_backend(void) {
     g.ready = 1;
     soc_trace_log("XRT_INIT_OK", "control=%s mode=devmem register_access=OK xrt_device_open=1 FPGA_job_not_started=1",
                   memory_device);
-    soc_trace_printf("soc_gemv XRT: control=%s, bank=0, no software allocation cap\n", memory_device);
+    soc_trace_printf("soc_gemv XRT: control=%s, bank=0, no software allocation cap, output_cacheable=%d\n", memory_device, g.output_cacheable);
     return 0;
 bad: {
     int saved = errno;
@@ -349,7 +364,7 @@ bad: {
 static int alloc_backend(size_t bytes, void **cpu, uint64_t *device, void **handle) {
     if (!g.ready || !cpu || !device || !handle) return fail(EINVAL);
     buffer *b;
-    if (allocate_buffer(bytes, &b)) return -1;
+    if (allocate_buffer(bytes, 0, &b)) return -1;
     *cpu = b->cpu; *device = b->device; *handle = b;
     return 0;
 }
@@ -397,6 +412,14 @@ static int run_job(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, 
     int sync_rc = synchronize(g.x, XCL_BO_SYNC_BO_TO_DEVICE, xb);
     profile_end(PROFILE_X_SYNC, tick);
     soc_decode_profile_mark(SOC_DP_X_SYNC);
+    if (sync_rc) return -1;
+    tick = profile_start();
+    /* Clean before handing a cached buffer to DMA; never clean after DMA writes.
+       CPU only reads this BO. FROM_DEVICE below invalidates before each copy. */
+    if (g.y->flags & XCL_BO_FLAGS_CACHEABLE)
+        sync_rc = synchronize(g.y, XCL_BO_SYNC_BO_TO_DEVICE, yb);
+    profile_end(PROFILE_Y_PREPARE, tick);
+    soc_decode_profile_mark(SOC_DP_Y_READY);
     if (sync_rc) return -1;
     soc_gemv_job job = {q, s, g.x->device, g.y->device, m->rows, m->nb, wire_n};
     tick = profile_start();
