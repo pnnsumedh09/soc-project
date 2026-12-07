@@ -54,3 +54,9 @@ bash run_vector_exp_benchmark.sh 0
 ```
 
 Full benchmark wrappers use the same model, one thread, flash attention, batch 512 and microbatch 8 with profiling disabled. Keep the accepted register-KQ package for rollback. Do not make vector exp a default before checking full benchmark quality and speed.
+
+## Board correction: explicit fused denominator update
+
+The first board package PQDPdU stopped at `Staging changed scalar arithmetic`, before timing. Inspection of its actual ARM ELF showed the test reference used `fmadd`, while `soc_resolve_exp_steps` used separate `fmul` and `fadd` instructions. The scalar sum update in the shipped attention kernel also uses `fmadd`. The rearranged helper let GCC split the conditional multiplication from the addition, introducing an extra rounding.
+
+The helper now uses explicit `std::fma(sum, ms, vs)`. The check remains exact for scalar staging. A dedicated regression (up to 513 steps) must distinguish fused from separate rounding and match the fused reference. Mismatch messages now distinguish denominator errors from FP16 V errors and print the first failing case. This is a production arithmetic correction, not a relaxed tolerance. Board rerun is still required; no FPGA change.

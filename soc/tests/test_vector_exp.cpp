@@ -18,6 +18,22 @@ int main() {
     setenv("SOC_ATTN_VECTOR_EXP", "1", 1);
     require(soc_vector_exp_enabled(true) && !soc_vector_exp_enabled(false), "Dispatch gate failed");
     require(soc_resolve_exp_steps(nullptr, 0) == 0, "Empty input failed");
+    // Catch GCC splitting a conditional multiply/add across basic blocks.
+    std::vector<soc_value_step> rounding;
+    float fused_sum = 0, split_sum = 0;
+    for (int i = 0; i < 513; ++i) {
+        const float arg = i == 0 ? -INFINITY : -float(i%17)*0.013f;
+        rounding.push_back({nullptr, 0.0f, arg});
+        const float ms = expf(arg);
+        fused_sum = std::fma(fused_sum, ms, 1.0f);
+        volatile float product = split_sum*ms;
+        split_sum = product + 1.0f;
+        if (fused_sum != split_sum) break;
+    }
+    const float staged_sum = soc_resolve_exp_steps(rounding.data(), rounding.size(), false);
+    require(fused_sum != split_sum, "Rounding fixture did not distinguish FMA from separate operations");
+    require(staged_sum == fused_sum, "Staged sum must preserve fused rounding");
+    std::printf("Fused sum regression PASS: reference=%a staged=%a split=%a\n", double(fused_sum), double(staged_sum), double(split_sum));
     uint32_t max_ulp = 0;
     for (int i = 0; i < 1000000; i += 4) {
         soc_value_step steps[4];
@@ -59,7 +75,7 @@ int main() {
                 const ggml_fp16_t * value = values.data()+i*64;
                 if (rescale) ggml_vec_scale_f16(64, reference, ms);
                 ggml_vec_mad_f16(64, reference, value, vs);
-                sum = sum*ms + vs;
+                sum = std::fma(sum, ms, vs);
                 staged.push_back({value, rescale ? 0.0f : -1.0f, arg});
             }
             auto scalar = staged, vector = staged;
@@ -68,7 +84,17 @@ int main() {
             ggml_fp16_t scalar_v[64], vector_v[64];
             soc_register_value64(scalar.data(), scalar.size(), scalar_v);
             soc_register_value64(vector.data(), vector.size(), vector_v);
-            require(sum == scalar_sum && !std::memcmp(reference, scalar_v, sizeof(reference)), "Staging changed scalar arithmetic");
+            if (sum != scalar_sum) {
+                std::fprintf(stderr, "Scalar sum mismatch: mode=%d n=%d reference=%a staged=%a\n", mode, n, double(sum), double(scalar_sum));
+                return 1;
+            }
+            if (std::memcmp(reference, scalar_v, sizeof(reference))) {
+                for (int d = 0; d < 64; ++d) if (reference[d] != scalar_v[d]) {
+                    std::fprintf(stderr, "Scalar V mismatch: mode=%d n=%d d=%d reference=%04x staged=%04x\n", mode, n, d, unsigned(reference[d]), unsigned(scalar_v[d]));
+                    break;
+                }
+                return 1;
+            }
             const float sum_error = std::fabs(vector_sum-sum)/(1+std::fabs(sum));
             max_sum_error = std::max(max_sum_error, sum_error);
             require(sum_error <= 3e-6f, "Sequential sum error exceeds test bound");

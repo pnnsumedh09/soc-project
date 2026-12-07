@@ -48,7 +48,8 @@ static float soc_resolve_exp_steps(soc_value_step * steps, size_t count, bool ve
             const float vs = rescale ? 1.0f : values[j];
             step.scale = rescale ? ms : -1.0f;
             step.weight = vs;
-            sum = sum*ms + vs;
+            // Match the fused sum update in the board attention kernel.
+            sum = std::fma(sum, ms, vs);
         }
     }
     return sum;
