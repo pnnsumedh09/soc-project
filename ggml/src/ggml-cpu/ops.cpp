@@ -8910,6 +8910,8 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
     // The inner-pair profiler requires the original interleaved loop. Whole-node timing works for both.
     const bool register_value = !profile && !params->use_ref && !neon_value &&
         soc_register_value_enabled(v->type, DV, neq1, params->nth, ic_end - ic_start);
+    const char * tile32_flag = std::getenv("SOC_ATTN_VALUE_TILE32");
+    const bool tile32_value = register_value && tile32_flag && std::strcmp(tile32_flag, "1") == 0;
     const bool vector_exp = soc_vector_exp_enabled(register_value);
     std::vector<soc_value_step> * value_steps = register_value ? &soc_value_steps() : nullptr;
     if (value_steps) value_steps->reserve((size_t)(ic_end - ic_start));
@@ -9090,7 +9092,10 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
 
         passes.mark(soc_attn_pass_totals::softmax_stage);
         if (vector_exp) S = soc_resolve_exp_steps(value_steps->data(), value_steps->size());
-        if (value_steps) soc_register_value64(value_steps->data(), value_steps->size(), VKQ16);
+        if (value_steps) {
+            if (tile32_value) soc_register_value64_tile32(value_steps->data(), value_steps->size(), VKQ16);
+            else soc_register_value64(value_steps->data(), value_steps->size(), VKQ16);
+        }
 
         passes.mark(soc_attn_pass_totals::value);
 

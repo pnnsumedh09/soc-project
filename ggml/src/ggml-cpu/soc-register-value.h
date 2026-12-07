@@ -92,3 +92,33 @@ static void soc_register_value64(const soc_value_step * steps, size_t count, ggm
     }
 #endif
 }
+
+// Keep each element's scale/add order and FP16 rounding, but use half as many
+// live accumulators so the compiler has room for temporary converted values.
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static void soc_register_value64_tile32(const soc_value_step * steps, size_t count, ggml_fp16_t * output) {
+#if defined(SOC_REGISTER_VALUE_AVAILABLE)
+    for (int base = 0; base < 64; base += 32) {
+        uint16x8_t a0=vdupq_n_u16(0), a1=a0, a2=a0, a3=a0;
+        for (size_t i = 0; i < count; ++i) {
+            const soc_value_step & step = steps[i];
+            if (step.scale >= 0.0f) {
+                const float32x4_t scale = vdupq_n_f32(step.scale);
+                a0=soc_value_scale8(a0,scale); a1=soc_value_scale8(a1,scale);
+                a2=soc_value_scale8(a2,scale); a3=soc_value_scale8(a3,scale);
+            }
+            const float32x4_t weight = vdupq_n_f32(step.weight);
+            a0=soc_value_mad8(a0,step.value+base,weight);
+            a1=soc_value_mad8(a1,step.value+base+8,weight);
+            a2=soc_value_mad8(a2,step.value+base+16,weight);
+            a3=soc_value_mad8(a3,step.value+base+24,weight);
+        }
+        vst1q_u16(output+base,a0);    vst1q_u16(output+base+8,a1);
+        vst1q_u16(output+base+16,a2); vst1q_u16(output+base+24,a3);
+    }
+#else
+    soc_register_value64(steps, count, output);
+#endif
+}

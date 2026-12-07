@@ -12,13 +12,19 @@ static void baseline(const soc_value_step * steps, size_t count, ggml_fp16_t * o
     }
 }
 static void check(const std::vector<soc_value_step> & steps) {
-    ggml_fp16_t a[66], b[66];
-    std::memset(a, 0x57, sizeof(a)); std::memset(b, 0x57, sizeof(b));
+    ggml_fp16_t a[66], b[66], c[66];
+    std::memset(a, 0x57, sizeof(a)); std::memset(b, 0x57, sizeof(b)); std::memset(c, 0x57, sizeof(c));
     baseline(steps.data(), steps.size(), a+1);
     soc_register_value64(steps.data(), steps.size(), b+1);
+    soc_register_value64_tile32(steps.data(), steps.size(), c+1);
     if (std::memcmp(a, b, sizeof(a))) {
         for (int i = 0; i < 66; ++i) if (a[i] != b[i])
             std::fprintf(stderr, "FP16 mismatch at %d: %04x vs %04x; steps=%zu\n", i, a[i], b[i], steps.size());
+        std::exit(1);
+    }
+    if (std::memcmp(a, c, sizeof(a))) {
+        for (int i = 0; i < 66; ++i) if (a[i] != c[i])
+            std::fprintf(stderr, "Tiled FP16 mismatch at %d: %04x vs %04x; steps=%zu\n", i, a[i], c[i], steps.size());
         std::exit(1);
     }
 }
@@ -64,16 +70,17 @@ int main() {
     for (int i=0;i<256;++i) steps.push_back({values.data()+i*64,i%31==0?0.7f:-1.0f,0.13f});
     check(steps);
     volatile unsigned checksum=0;
-    for (int mode : {0,1,1,0}) {
+    for (int mode : {0,1,2,2,1,0}) {
         ggml_fp16_t output[64];
         const auto start=std::chrono::steady_clock::now();
         for (int rep=0;rep<256;++rep) {
-            if (mode) soc_register_value64(steps.data(),steps.size(),output);
+            if (mode == 2) soc_register_value64_tile32(steps.data(),steps.size(),output);
+            else if (mode == 1) soc_register_value64(steps.data(),steps.size(),output);
             else baseline(steps.data(),steps.size(),output);
             checksum+=output[rep%64];
         }
         double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-        std::printf("V-only microbenchmark register=%d: %.3f ms (excludes score staging)\n",mode,ms);
+        std::printf("V-only microbenchmark mode=%d: %.3f ms (0=baseline, 1=register64, 2=tile32; excludes score staging)\n",mode,ms);
     }
     std::printf("Register V64 bit-identical PASS; checksum=%u\n",unsigned(checksum));
 }
