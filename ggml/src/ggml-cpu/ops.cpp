@@ -13,6 +13,7 @@
 #include "soc-register-value.h"
 #include "soc-register-kq.h"
 #include "soc-vector-exp.h"
+#include "soc-attn-passes.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -8825,7 +8826,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
         int ir0, int ir1,
         int64_t ic_start, int64_t ic_end,
         float * partials, int64_t partial_stride,
-        soc_attn_profile_sample<profile> & timing) {
+        soc_attn_profile_sample<profile> & timing, soc_attn_pass_totals * pass_totals) {
     using phase = soc_attn_profile_sample<profile>;
 
     const bool write_partials = (partials != nullptr);
@@ -8916,6 +8917,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
         soc_register_kq_enabled(k->type, DK, neq1, params->nth, ic_end - ic_start, kq_vec_dot);
     std::vector<soc_kq_step> * kq_steps = register_kq ? &soc_kq_steps() : nullptr;
     if (kq_steps) kq_steps->reserve((size_t)(ic_end - ic_start));
+    soc_attn_pass_sample passes(register_value && register_kq && !vector_exp, pass_totals);
     int ith = params->ith;
 
     for (int ir = ir0; ir < ir1; ++ir) {
@@ -8958,6 +8960,8 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
 
         const int32_t * rows = kv_rows ? (const int32_t *) ((const char *) kv_rows->data + iq3*kv_rows->nb[1]) : nullptr;
 
+        passes.mark(soc_attn_pass_totals::prepare);
+
         // Stage only keys that the existing mask/row checks will consume.
         if (kq_steps) {
             kq_steps->clear();
@@ -8969,8 +8973,10 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
                 const char * key = (const char *) k->data + (ik1*nbk1 + ik2*nbk2 + ik3*nbk3);
                 kq_steps->push_back({(const ggml_fp16_t *) key, 0.0f});
             }
+            passes.mark(soc_attn_pass_totals::key_stage);
             soc_register_kq64((const float *) Q_q, kq_steps->data(), kq_steps->size());
         }
+        passes.mark(soc_attn_pass_totals::kq);
         size_t kq_index = 0;
 
         // online softmax / attention
@@ -9074,8 +9080,11 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
             S = S*ms + vs; // scale and increment sum with partial sum
         }
 
+        passes.mark(soc_attn_pass_totals::softmax_stage);
         if (vector_exp) S = soc_resolve_exp_steps(value_steps->data(), value_steps->size());
         if (value_steps) soc_register_value64(value_steps->data(), value_steps->size(), VKQ16);
+
+        passes.mark(soc_attn_pass_totals::value);
 
         if (half_accumulator) {
             for (int64_t d = 0; d < DV; ++d) {
@@ -9121,7 +9130,9 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl(
             // permute(0, 2, 1, 3)
             memcpy((char *) dst->data + (i3*ne2*ne1 + i2 + i1*ne1)*nb1, VKQ32, nb1);
         }
+        passes.mark(soc_attn_pass_totals::normalize);
     }
+    passes.finish(ir1-ir0, write_partials);
 }
 
 static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
@@ -9130,12 +9141,12 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
         int ir0, int ir1,
         int64_t ic_start, int64_t ic_end,
         float * partials, int64_t partial_stride,
-        soc_attn_profile_sample<true> * timing) {
+        soc_attn_profile_sample<true> * timing, soc_attn_pass_totals * pass_totals) {
     if (timing) {
-        ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl<true>(params, dst, ir0, ir1, ic_start, ic_end, partials, partial_stride, *timing);
+        ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl<true>(params, dst, ir0, ir1, ic_start, ic_end, partials, partial_stride, *timing, pass_totals);
     } else {
         soc_attn_profile_sample<false> disabled;
-        ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl<false>(params, dst, ir0, ir1, ic_start, ic_end, partials, partial_stride, disabled);
+        ggml_compute_forward_flash_attn_ext_f16_one_chunk_impl<false>(params, dst, ir0, ir1, ic_start, ic_end, partials, partial_stride, disabled, pass_totals);
     }
 }
 
@@ -9528,6 +9539,7 @@ static void ggml_compute_forward_flash_attn_ext_f16(
     const int64_t DK = nek0;
     const int64_t DV = nev0;
     const int64_t N  = neq1;
+    soc_attn_pass_totals pass_totals(!timing && !params->use_ref && params->nth == 1 && N == 1);
 
 
     GGML_ASSERT(ne0 == DV);
@@ -9580,7 +9592,7 @@ static void ggml_compute_forward_flash_attn_ext_f16(
             for (int64_t q_head = 0; q_head < neq2; q_head++) {
                 ggml_compute_forward_flash_attn_ext_f16_one_chunk(
                     params, dst, q_head, q_head + 1, ic_start, ic_end,
-                    chunk_partials, partial_stride, timing);
+                    chunk_partials, partial_stride, timing, &pass_totals);
             }
         } else {
             for (int64_t q_head = 0; q_head < neq2; q_head++) {
@@ -9591,7 +9603,9 @@ static void ggml_compute_forward_flash_attn_ext_f16(
         }
 
         ggml_barrier(params->threadpool);
+        pass_totals.begin_reduce();
         ggml_flash_attn_ext_reduce_partials(params, dst, nth, chunk_size);
+        pass_totals.end_reduce();
     } else {
 
         // total rows in q
@@ -9640,12 +9654,13 @@ static void ggml_compute_forward_flash_attn_ext_f16(
             if (use_tiled) {
                 ggml_compute_forward_flash_attn_ext_tiled(params, dst, ir0, ir1);
             } else {
-                ggml_compute_forward_flash_attn_ext_f16_one_chunk(params, dst, ir0, ir1, 0, n_kv_cols, nullptr, 0, timing);
+                ggml_compute_forward_flash_attn_ext_f16_one_chunk(params, dst, ir0, ir1, 0, n_kv_cols, nullptr, 0, timing, &pass_totals);
             }
 
             current_chunk = ggml_threadpool_chunk_add(params->threadpool, 1);
         }
     }
+    pass_totals.finish(dst->name, n_kv_cols);
 }
 
 void ggml_compute_forward_flash_attn_ext(
