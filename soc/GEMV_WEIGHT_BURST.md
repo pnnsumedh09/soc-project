@@ -1,0 +1,7 @@
+# Weight read burst experiment
+
+This branch changes only the HLS maximum AXI read burst length for Q4 weight data from 64 to 256 beats. Scale reads remain at 64 beats, and both interfaces keep eight outstanding reads. The 250 MHz GEMV schedule, compute-order cache, fused SwiGLU, attention engine, and F2D3 diagnostic counters are inherited from `gemm-q4-f250-attn-gemv-counters`.
+
+`SOC_GEMM_WEIGHT_READ_BURST` sets the weight limit in `soc/hw/gemm/build_hls.tcl`; the combined build sets it to 256. This is an upper bound. HLS may issue shorter reads because of 4 KiB boundaries or its generated access pattern. The package includes `AXI_READ_SETTINGS.txt` so the build setting can be checked on the board. The existing `b64` artifact stem follows the scale and default interface setting; use the package hash and checkout commit to distinguish this experiment from the baseline.
+
+Rebuild GEMV HLS and route the combined overlay. Reuse the exported attention IP with `SOC_ATTENTION_RESUME_BUILD`, but leave `SOC_GEMM_RESUME_EXPORT` unset because the GEMV AXI interface changed. Compare the new overlay with the F2D3 counter baseline using the same board, model, prompt, CPU frequency, and CLI options. The deciding measurements are `w_r_gap`, `cycles`, and `slots` for fused M=9216/nb=32 and FFN down M=1024/nb=144. Confirm routed timing, numerical verification, and benchmark quality before interpreting throughput.

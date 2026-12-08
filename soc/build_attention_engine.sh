@@ -16,7 +16,7 @@ if [[ -n "${SOC_ATTENTION_RESUME_BUILD:-}" ]]; then
   }
   while IFS= read -r path; do
     case "$path" in
-      soc/ATTENTION_ENGINE.md|soc/build_attention_engine.sh|soc/hw/attention/tb.cpp|soc/hw/attention/check_export.py|soc/hw/gemm/patch_f250_diag_rtl.py|soc/sw/hal2/soc_gemv_hal.c|soc/sw/hal2/soc_gemv_hal.h|soc/GEMV_COUNTERS.md)
+      soc/ATTENTION_ENGINE.md|soc/build_attention_engine.sh|soc/hw/attention/tb.cpp|soc/hw/attention/check_export.py|soc/hw/gemm/build_hls.tcl|soc/hw/gemm/patch_f250_diag_rtl.py|soc/sw/hal2/soc_gemv_hal.c|soc/sw/hal2/soc_gemv_hal.h|soc/GEMV_COUNTERS.md|soc/GEMV_WEIGHT_BURST.md)
         cp "$ROOT/$path" "$BUILD/source/$path" ;;
       *) echo "Resume cannot reuse HLS after source change: $path"; exit 1 ;;
     esac
@@ -44,6 +44,7 @@ fi
 cd "$BUILD/source"
 export SOC_GEMM_WEIGHT_BITS=4 SOC_GEMM_HW_MHZ=250 SOC_GEMM_LANES=16
 export SOC_GEMM_HW_BURST=64 SOC_GEMM_HW_OUTSTANDING=8 SOC_GEMM_HW_PART=xczu3eg-sbva484-1-i
+export SOC_GEMM_WEIGHT_READ_BURST=256
 export SOC_GEMM_BOARD_PART=avnet.com:ultra96v2:part0:1.2
 export SOC_GEMM_BOARD_REPO="${SOC_GEMM_BOARD_REPO:-/misc/scratch/$USER/project/XilinxBoardStore/boards/Avnet}"
 unset SOC_GEMM_PS_CONFIG
@@ -69,9 +70,17 @@ if [[ "${SOC_GEMM_RESUME_EXPORT:-0}" == 1 ]]; then
   test -f soc/hw/hls_work/gemm/q4_f250_b64_o8_l16_sg_co16_bw/solution/impl/export.zip || {
     echo "GEMV export missing; rerun HLS"; exit 1;
   }
+  printf 'weight=%s scale=%s outstanding=%s\n' \
+    "$SOC_GEMM_WEIGHT_READ_BURST" "$SOC_GEMM_HW_BURST" "$SOC_GEMM_HW_OUTSTANDING" |
+    cmp -s - "$BUILD/gemm-export-settings.txt" || {
+      echo "GEMV export settings differ; rerun HLS"; exit 1;
+    }
   echo "GEMV EXPORT REUSED"
 else
   SOC_GEMM_HW_STAGE=export vitis_hls -f soc/hw/gemm/build_hls.tcl 2>&1 | tee "$BUILD/gemm-hls.log"
+  printf 'weight=%s scale=%s outstanding=%s\n' \
+    "$SOC_GEMM_WEIGHT_READ_BURST" "$SOC_GEMM_HW_BURST" "$SOC_GEMM_HW_OUTSTANDING" \
+    > "$BUILD/gemm-export-settings.txt"
 fi
 if [[ "${SOC_GEMM_DIAGNOSTIC:-0}" == 1 ]]; then
   python3 soc/hw/gemm/patch_f250_diag_rtl.py \
@@ -100,6 +109,9 @@ cp soc/tools/run_attention_engine.py soc/tools/run_attention_benchmark.sh soc/to
 cp "$BUILD/BUILD_CHECKOUT_"* "$PKG/"
 cp soc/hw/vivado/gemm_q4_f250_b64_o8_l16_sg_co16_bw_attn1/{timing_summary,utilization}.rpt "$PKG/"
 cp "$BUILD/attention-check.log" "$PKG/"
+printf 'weight_max_read_burst=%s\nscale_max_read_burst=%s\nread_outstanding=%s\n' \
+  "$SOC_GEMM_WEIGHT_READ_BURST" "$SOC_GEMM_HW_BURST" "$SOC_GEMM_HW_OUTSTANDING" \
+  > "$PKG/AXI_READ_SETTINGS.txt"
 (cd "$PKG"; sha256sum * > SHA256SUMS)
 tar -czf "$PKG.tar.gz" -C "$PKG" .
 sha256sum "$PKG.tar.gz" > "$PKG.tar.gz.sha256"

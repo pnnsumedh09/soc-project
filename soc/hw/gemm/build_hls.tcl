@@ -19,6 +19,7 @@ proc setting {name fallback} {
 set stage [setting SOC_GEMM_HW_STAGE csim]
 set mhz [setting SOC_GEMM_HW_MHZ 100]
 set burst [setting SOC_GEMM_HW_BURST 64]
+set weight_burst [setting SOC_GEMM_WEIGHT_READ_BURST $burst]
 set outstanding [setting SOC_GEMM_HW_OUTSTANDING 8]
 set part [setting SOC_GEMM_HW_PART xczu3eg-sbva484-1-i]
 set bits [setting SOC_GEMM_WEIGHT_BITS 8]
@@ -26,12 +27,15 @@ set bits [setting SOC_GEMM_WEIGHT_BITS 8]
 if {$stage ni {csim synth cosim export} ||
     ![string is integer -strict $mhz] || $mhz < 100 || $mhz > 350 ||
     $burst ni {1 4 16 64 256} ||
+    $weight_burst ni {1 4 16 64 256} ||
     $bits ni {4 8} ||
     ![string is integer -strict $outstanding] ||
     $outstanding < 1 || $outstanding > 32 ||
     $part ni {xczu3eg-sbva484-1-e xczu3eg-sbva484-1-i}} {
-    error "Use stage=csim/synth/cosim/export, bits=4/8, MHz=100..350, burst=1/4/16/64/256, outstanding=1..32, part=-e/-i"
+    error "Use stage=csim/synth/cosim/export, bits=4/8, MHz=100..350, burst and weight_burst=1/4/16/64/256, outstanding=1..32, part=-e/-i"
 }
+
+puts "GEMM AXI reads: weight max burst=$weight_burst, scale max burst=$burst, outstanding=$outstanding"
 
 set tag "q${bits}_f${mhz}_b${burst}_o${outstanding}"
 source "$here/variant.tcl"
@@ -55,7 +59,7 @@ config_compile -no_signed_zeros=false
 
 # Co-simulation depths cover the largest testbench shape, not the runtime maxima.
 set_directive_interface -mode m_axi -offset slave -bundle weights -depth 9728 \
-    -max_read_burst_length $burst -num_read_outstanding $outstanding \
+    -max_read_burst_length $weight_burst -num_read_outstanding $outstanding \
     -max_write_burst_length 2 -num_write_outstanding 1 \
     -max_widen_bitwidth 128 soc_gemm_hw w_quants
 set_directive_interface -mode m_axi -offset slave -bundle scales -depth 4864 \
