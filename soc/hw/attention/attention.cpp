@@ -77,6 +77,9 @@ void soc_attention_hw(const attn_word *keys, const attn_word *values,
             ms[h]=r?e:1.0f; vs[h]=r?1.0f:e; rescale[h]=r;
             sum[h]=attn_fma(sum[h],ms[h],vs[h]); maxval[h]=next;
         }
+        // Each (head, element) is visited once per column. The 16-slot alias
+        // inferred by HLS is false: the next block uses different elements.
+#pragma HLS DEPENDENCE variable=accum inter false
         value_slots: for(int slot=0;slot<128;++slot) {
 #pragma HLS PIPELINE II=1
             int block=slot/16,h=slot%16;
