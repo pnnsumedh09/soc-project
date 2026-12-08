@@ -44,9 +44,9 @@ There is no attention/DMA overlap with GEMV in this initial implementation.
 
 The value accumulator has 1024 distinct elements. Each pipeline slot updates
 one consecutive group of eight elements, so consecutive slots have no
-accumulator dependence. The HLS path uses native half conversion for the
-per-update FP16 rounding; C simulation checks its finite conversion results
-against the separate bit-level reference before synthesis.
+accumulator dependence. It retains the original bit-level FP16 conversions.
+Vitis C simulation showed that its native half conversion flushes the smallest
+FP16 subnormal, so that proposed replacement was removed.
 
 ## Numerical contract and acceptance
 
@@ -104,7 +104,7 @@ Portable kernel/reference and cache tests pass. A native ggml build also passes
 24 integrated attention comparisons including real SET_ROWS, restore and mask/row
 mapping cases. The preceding Mario synthesis reported value_slots II=17 and
 16.704 ns because it inferred a distance-one accumulator dependence and placed
-manual FP16 round-trip logic on one path. The flat accumulator/native-half
-revision is awaiting Vitis C simulation and synthesis. ARM cross-compilation,
+manual FP16 round-trip logic on one path. The flat accumulator revision is
+awaiting Vitis C simulation and synthesis. ARM cross-compilation,
 routed resources/timing, RTL co-simulation and board results remain unclaimed.
 No throughput claim is made before the board A/B and benchmark.

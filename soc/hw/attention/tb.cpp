@@ -21,38 +21,22 @@ static void reference(const std::vector<attn_word> &k,const std::vector<attn_wor
             if(r<0 || mask==-INFINITY) continue;
             float partial[16]={};
             for(int d=0;d<64;++d) {
-                float key=attn_half_manual(attn_get(k[r*64+(h/2)*8+d/8],d%8));
+                float key=attn_half(attn_get(k[r*64+(h/2)*8+d/8],d%8));
                 partial[d%16]=fmaf(key,q[h*64+d],partial[d%16]);
             }
             float t[4];for(int j=0;j<4;++j)t[j]=(partial[j]+partial[j+8])+(partial[j+4]+partial[j+12]);
             float s=((t[0]+t[1])+(t[2]+t[3]))*0.125f+mask;
             float ms=1,vs=1;
-            if(s>max) {ms=expf(max-s);max=s;for(int d=0;d<64;++d)a[d]=attn_round_half_manual(attn_half_manual(a[d])*ms);}
+            if(s>max) {ms=expf(max-s);max=s;for(int d=0;d<64;++d)a[d]=attn_round_half(attn_half(a[d])*ms);}
             else vs=expf(s-max);
-            for(int d=0;d<64;++d) a[d]=attn_round_half_manual(fmaf(attn_half_manual(attn_get(v[r*64+(h/2)*8+d/8],d%8)),vs,attn_half_manual(a[d])));
+            for(int d=0;d<64;++d) a[d]=attn_round_half(fmaf(attn_half(attn_get(v[r*64+(h/2)*8+d/8],d%8)),vs,attn_half(a[d])));
             sum=fmaf(sum,ms,vs);
         }
         float inv=sum?1/sum:0;
-        for(int d=0;d<64;++d)y[h*64+d]=attn_half_manual(a[d])*inv;
+        for(int d=0;d<64;++d)y[h*64+d]=attn_half(a[d])*inv;
     }
 }
 int main() {
-#ifndef SOC_ATTN_HOST_TEST
-    // Keep conversion semantics independent of the HLS implementation.
-    for (unsigned bits=0;bits<65536;++bits) {
-        if ((bits&0x7c00)==0x7c00) continue;
-        if (attn_bits(attn_half(uint16_t(bits)))!=
-                attn_bits(attn_half_manual(uint16_t(bits)))) {
-            printf("F16 load mismatch: 0x%04x\n",bits);return 6;
-        }
-    }
-    for (unsigned bits=0x2f800000;bits<0x50000000;bits+=7919) {
-        float value=attn_float(bits);
-        if (attn_round_half(value)!=attn_round_half_manual(value)) {
-            printf("F16 round mismatch: 0x%08x\n",bits);return 7;
-        }
-    }
-#endif
     unsigned seed=7;auto rnd=[&](){seed=seed*1664525+1013904223;return float(int(seed>>16)-32768)/32768;};
     float q[1024],out[1024],ref[1024];for(float &x:q)x=rnd();
 #ifdef SOC_ATTN_RTL_SMOKE
