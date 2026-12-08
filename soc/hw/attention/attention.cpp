@@ -24,17 +24,19 @@ void soc_attention_hw(const attn_word *keys, const attn_word *values,
     status=1; signature=SOC_ATTN_SIGNATURE;
     if (nrows==0 || nrows>SOC_ATTN_MAX_ROWS || ncols>SOC_ATTN_MAX_ROWS) return;
     float q[16][64], k[8][64], v[8][64], dot[16][16];
-    uint16_t accum[16][64];
+    uint16_t accum[2][16][32];
     float maxval[16], sum[16], ms[16], vs[16];
     bool rescale[16];
 #pragma HLS ARRAY_PARTITION variable=q cyclic factor=16 dim=2
 #pragma HLS ARRAY_PARTITION variable=k cyclic factor=16 dim=2
 #pragma HLS ARRAY_PARTITION variable=v cyclic factor=8 dim=2
 #pragma HLS ARRAY_PARTITION variable=dot complete dim=2
-#pragma HLS ARRAY_PARTITION variable=accum cyclic factor=8 dim=2
+#pragma HLS ARRAY_PARTITION variable=accum complete dim=1
+#pragma HLS ARRAY_PARTITION variable=accum complete dim=2
+#pragma HLS ARRAY_PARTITION variable=accum cyclic factor=8 dim=3
     init_query: for (int i=0;i<1024;++i) {
 #pragma HLS PIPELINE II=1
-        q[i/64][i%64]=query[i]; accum[i/64][i%64]=0;
+        q[i/64][i%64]=query[i]; accum[(i%64)/32][i/64][i%32]=0;
     }
     for (int h=0;h<16;++h) {maxval[h]=-INFINITY;sum[h]=0;}
     attention_columns: for (unsigned col=0;col<ncols;++col) {
@@ -77,18 +79,17 @@ void soc_attention_hw(const attn_word *keys, const attn_word *values,
             ms[h]=r?e:1.0f; vs[h]=r?1.0f:e; rescale[h]=r;
             sum[h]=attn_fma(sum[h],ms[h],vs[h]); maxval[h]=next;
         }
-        // Each (head, element) is visited once per column. The 16-slot alias
-        // inferred by HLS is false: the next block uses different elements.
-#pragma HLS DEPENDENCE variable=accum inter false
+        // Two 32-element banks per head keep 32 independent update contexts.
+        // The 31-cycle value path returns to a bank only after 32 slots.
         value_slots: for(int slot=0;slot<128;++slot) {
 #pragma HLS PIPELINE II=1
-            int block=slot/16,h=slot%16;
+            int block=slot/32,h=slot%16,half=(slot/16)%2;
             for(int j=0;j<8;++j) {
 #pragma HLS UNROLL
-                int d=block*8+j;
-                uint16_t old=accum[h][d];
+                int d=half*32+block*8+j;
+                uint16_t old=accum[half][h][block*8+j];
                 if(rescale[h]) old=attn_round_half(attn_half(old)*ms[h]);
-                accum[h][d]=attn_round_half(attn_fma(v[h/2][d],vs[h],attn_half(old)));
+                accum[half][h][block*8+j]=attn_round_half(attn_fma(v[h/2][d],vs[h],attn_half(old)));
             }
         }
     }
@@ -96,7 +97,7 @@ void soc_attention_hw(const attn_word *keys, const attn_word *values,
     for(int h=0;h<16;++h) inverse[h]=sum[h]>0?1.0f/sum[h]:0.0f;
     write_attention: for(int i=0;i<1024;++i) {
 #pragma HLS PIPELINE II=1
-        output[i]=attn_half(accum[i/64][i%64])*inverse[i/64];
+        output[i]=attn_half(accum[(i%64)/32][i/64][i%32])*inverse[i/64];
     }
     status=0;
 }
