@@ -58,7 +58,7 @@ static slot_t g_slots[CACHE_SLOTS];
 static pthread_once_t  g_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static int g_enabled, g_verify, g_print_stats, g_strict, g_fused;
+static int g_enabled, g_verify, g_print_stats, g_strict, g_fused, g_decode_only;
 static const soc_gemv_backend *g_be;
 static soc_gemv_stats g_st;
 
@@ -92,6 +92,7 @@ static void at_exit_handler(void)
 static void init_once(void)
 {
     g_enabled     = env_flag("SOC_GEMV", 1);
+    g_decode_only = env_flag("SOC_GEMV_DECODE_ONLY", 0);
     g_fused       = env_flag("SOC_SWIGLU", 0);
     g_verify      = env_flag("SOC_GEMV_VERIFY", 0);
     g_print_stats = env_flag("SOC_GEMV_STATS", 1);
@@ -152,6 +153,12 @@ int soc_gemv_enabled(void)
 {
     pthread_once(&g_once, init_once);
     return g_enabled;
+}
+
+int soc_gemv_decode_only(void)
+{
+    pthread_once(&g_once, init_once);
+    return g_decode_only;
 }
 
 /* ------------------------------------------------------------------------- */

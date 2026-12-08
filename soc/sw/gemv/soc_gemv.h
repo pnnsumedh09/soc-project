@@ -14,6 +14,7 @@
  *
  * Runtime environment variables (read once):
  *   SOC_GEMV=0            disable offload (everything runs on llama.cpp's CPU path)
+ *   SOC_GEMV_DECODE_ONLY=1  offload N=1 GEMV and fused SwiGLU; use llama.cpp CPU matmul for N>1
  *   SOC_GEMV_BACKEND=emul override backend (default fpga with FPGA support, else emul)
  *   SOC_GEMV_VERIFY=1     recompute every offloaded GEMV with llama.cpp's vec_dot and
  *                         record the difference (slow; for testing)
@@ -40,6 +41,7 @@ typedef void (*soc_vec_dot_fn)(int n, float *s, size_t bs, const void *x, size_t
  * initialized. Thread-safe; the answer never changes after the first call,
  * so every compute thread takes the same branch. */
 int soc_gemv_enabled(void);
+int soc_gemv_decode_only(void);
 void soc_engine_lock(void);
 void soc_engine_unlock(void);
 
