@@ -11,6 +11,7 @@ int main() {
     auto backend = ggml_backend_cpu_init();
     ggml_backend_cpu_set_n_threads(backend, 1);
     const bool decode_only = soc_gemv_decode_only();
+    const bool columnwise = soc_gemv_columnwise();
     if (!soc_gemv_enabled()) return 1;
     for (bool fused : {false, true}) {
         for (int n : {1, 3, 8}) {
@@ -38,15 +39,18 @@ int main() {
             ggml_backend_cpu_set_use_ref(backend, false);
             if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) return 4;
             soc_gemv_get_stats(&after);
-            const unsigned offloaded = !decode_only || n==1;
+            const unsigned offloaded = columnwise && n>1 ? n : (!decode_only || n==1);
             if (after.calls-before.calls != offloaded ||
-                after.gemv_calls-before.gemv_calls != (offloaded && n==1) ||
-                after.gemm_calls-before.gemm_calls != (offloaded && n>1) ||
+                after.gemv_calls-before.gemv_calls != (columnwise || n==1 ? offloaded : 0) ||
+                after.gemm_calls-before.gemm_calls != (!columnwise && n>1 ? offloaded : 0) ||
                 after.fused_decode-before.fused_decode != (offloaded && fused && n==1) ||
                 after.fused_prefill-before.fused_prefill != (offloaded && fused && n>1) ||
+                after.columnwise_calls-before.columnwise_calls != (columnwise && n>1) ||
+                after.columnwise_columns-before.columnwise_columns != (columnwise && n>1 ? n : 0) ||
+                after.columnwise_fused-before.columnwise_fused != (columnwise && fused && n>1) ||
                 after.fallback_calls != before.fallback_calls) {
-                std::fprintf(stderr, "Dispatch FAILED: decode_only=%d fused=%d N=%d calls=%llu\n",
-                    decode_only, fused, n, (unsigned long long)(after.calls-before.calls));
+                std::fprintf(stderr, "Dispatch FAILED: decode_only=%d columnwise=%d fused=%d N=%d calls=%llu\n",
+                    decode_only, columnwise, fused, n, (unsigned long long)(after.calls-before.calls));
                 return 5;
             }
             std::vector<float> actual(ggml_nelements(y)), expected(actual.size());
@@ -60,8 +64,8 @@ int main() {
                 if (!std::isfinite(actual[i]) || !std::isfinite(expected[i]) ||
                     std::fabs(actual[i]-expected[i]) > 1e-4f*(1+std::fabs(expected[i]))) return 8;
             }
-            std::printf("Dispatch PASS: decode_only=%d fused=%d N=%d offloaded=%u CPU reference PASS\n",
-                decode_only, fused, n, offloaded);
+            std::printf("Dispatch PASS: decode_only=%d columnwise=%d fused=%d N=%d offloaded=%u CPU reference PASS\n",
+                decode_only, columnwise, fused, n, offloaded);
             ggml_backend_buffer_free(buffer);
             ggml_free(ctx);
         }

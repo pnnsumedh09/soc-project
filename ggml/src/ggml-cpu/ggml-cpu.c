@@ -1296,7 +1296,7 @@ static const char * ggml_soc_gemv_rejection(const struct ggml_compute_params * p
     if (src0->buffer == NULL) return "weight_has_no_backend_buffer";
     if (ggml_backend_buffer_get_usage(src0->buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS) return "buffer_not_marked_weights";
     if (!soc_gemv_enabled()) return "backend_disabled_or_init_failed";
-    if (soc_gemv_decode_only() && src1->ne[1] != 1) return "decode_only_cpu_gemm";
+    if (soc_gemv_decode_only() && !soc_gemv_columnwise() && src1->ne[1] != 1) return "decode_only_cpu_gemm";
     return NULL;
 }
 #endif

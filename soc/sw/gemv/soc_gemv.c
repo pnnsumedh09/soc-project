@@ -58,7 +58,7 @@ static slot_t g_slots[CACHE_SLOTS];
 static pthread_once_t  g_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static int g_enabled, g_verify, g_print_stats, g_strict, g_fused, g_decode_only;
+static int g_enabled, g_verify, g_print_stats, g_strict, g_fused, g_decode_only, g_columnwise;
 static const soc_gemv_backend *g_be;
 static soc_gemv_stats g_st;
 
@@ -93,6 +93,7 @@ static void init_once(void)
 {
     g_enabled     = env_flag("SOC_GEMV", 1);
     g_decode_only = env_flag("SOC_GEMV_DECODE_ONLY", 0);
+    g_columnwise  = env_flag("SOC_GEMV_COLUMNWISE", 0);
     g_fused       = env_flag("SOC_SWIGLU", 0);
     g_verify      = env_flag("SOC_GEMV_VERIFY", 0);
     g_print_stats = env_flag("SOC_GEMV_STATS", 1);
@@ -159,6 +160,12 @@ int soc_gemv_decode_only(void)
 {
     pthread_once(&g_once, init_once);
     return g_decode_only;
+}
+
+int soc_gemv_columnwise(void)
+{
+    pthread_once(&g_once, init_once);
+    return g_columnwise;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -400,6 +407,27 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
     uint32_t nb   = shape_ok ? (uint32_t)(k64 / SOC_QK) : 0;
     uint32_t columns = shape_ok ? (uint32_t)columns64 : 0;
 
+    if (shape_ok && g_enabled && g_columnwise && columns > 1) {
+        size_t x_stride = (size_t)nb * SOC_Q8_0_BLOCK_BYTES;
+        for (uint32_t col = 0; col < columns; ++col) {
+#if SOC_GEMM_WEIGHT_BITS == 4
+            soc_gemm_q4_0(w, w_row_stride, rows, k64, 1,
+                          (const unsigned char *)x + (size_t)col * x_stride,
+                          y + (size_t)col * rows, ref_vec_dot);
+#else
+            soc_gemm_q8_0(w, w_row_stride, rows, k64, 1,
+                          (const unsigned char *)x + (size_t)col * x_stride,
+                          y + (size_t)col * rows, ref_vec_dot);
+#endif
+        }
+        pthread_mutex_lock(&g_lock);
+        g_st.columnwise_calls++;
+        g_st.columnwise_columns += columns;
+        pthread_mutex_unlock(&g_lock);
+        if (own_trace) soc_trace_end();
+        return;
+    }
+
     if (!shape_ok || !g_enabled) {
         if (!shape_ok) soc_trace_fail("SOC_SHAPE_ERROR", EINVAL, "M=%lld K=%lld N=%lld stride=%zu output_not_computed=1",
                                      (long long)rows64, (long long)k64, (long long)columns64, w_row_stride);
@@ -484,6 +512,34 @@ int soc_try_swiglu(const void *gate, const void *up, size_t stride, int64_t rows
     if (!soc_swiglu_enabled() || !gate || !up || !x || !y || rows < 1 || rows > 151936/2 ||
         k < 1 || k % SOC_QK || k/SOC_QK > 152 || columns < 1 || columns > SOC_GEMM_MAX_COLUMNS ||
         stride < (size_t)(k/SOC_QK)*SOC_WEIGHT_BLOCK_BYTES) return 0;
+
+    if (g_columnwise && columns > 1) {
+        if (columns > 64) return 0;
+        size_t count = (size_t)columns * (size_t)rows;
+        float *result = malloc(count * sizeof(float));
+        if (!result) return 0;
+        size_t x_stride = (size_t)(k/SOC_QK) * SOC_Q8_0_BLOCK_BYTES;
+        int completed = 0;
+        for (int64_t col = 0; col < columns; ++col) {
+            if (!soc_try_swiglu(gate, up, stride, rows, k, 1,
+                                (const unsigned char *)x + (size_t)col * x_stride,
+                                result + (size_t)col * rows)) break;
+            completed++;
+        }
+        int ok = completed == columns;
+        if (ok) memcpy(y, result, count * sizeof(float));
+        free(result);
+        pthread_mutex_lock(&g_lock);
+        g_st.fused_decode -= completed;
+        if (ok) {
+            g_st.fused_prefill++;
+            g_st.columnwise_calls++;
+            g_st.columnwise_columns += columns;
+            g_st.columnwise_fused++;
+        }
+        pthread_mutex_unlock(&g_lock);
+        return ok;
+    }
 
     soc_decode_profile_mark(SOC_DP_DISPATCH);
     uint32_t nb = (uint32_t)(k/SOC_QK);
@@ -584,7 +640,8 @@ void soc_gemv_print_stats(void)
             "  offloaded calls   %llu: N=1 %llu, N>1 %llu, max N %u\n"
             "  output rows       %llu, CPU fallbacks %llu\n"
             "  weights streamed  %.1f MB in %.3f s backend time (%.2f GB/s)\n"
-            "  weight cache      %llu entries, %.1f MB, repack %.3f s, stale repacks %llu\n",
+            "  weight cache      %llu entries, %.1f MB, repack %.3f s, stale repacks %llu\n"
+            "  columnwise GEMM   %llu calls, %llu columns, fused %llu\n",
             g_be ? g_be->name : "none",
             (unsigned long long)s.calls,
             (unsigned long long)s.gemv_calls,
@@ -594,7 +651,10 @@ void soc_gemv_print_stats(void)
             (unsigned long long)s.fallback_calls,
             s.weight_bytes / 1e6, bt, bt > 0 ? s.weight_bytes / bt / 1e9 : 0.0,
             (unsigned long long)s.tensors, s.repack_bytes / 1e6, s.repack_ns * 1e-9,
-            (unsigned long long)s.stale_repacks);
+            (unsigned long long)s.stale_repacks,
+            (unsigned long long)s.columnwise_calls,
+            (unsigned long long)s.columnwise_columns,
+            (unsigned long long)s.columnwise_fused);
     fprintf(stderr, "  fused SwiGLU      decode %llu, prefill %llu, verified %llu\n",
             (unsigned long long)s.fused_decode, (unsigned long long)s.fused_prefill,
             (unsigned long long)s.fused_verified);

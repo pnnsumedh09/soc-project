@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-BUILD=$(mktemp -d "$PWD/attn-decode-only-build.XXXXXX")
+BUILD=$(mktemp -d "$PWD/attn-columnwise-build.XXXXXX")
 
 (
   unset LD_LIBRARY_PATH
@@ -11,8 +11,10 @@ BUILD=$(mktemp -d "$PWD/attn-decode-only-build.XXXXXX")
   "$CMAKE" --build "$BUILD/native" --target test-attention-integration test-decode-only -j"${SOC_BUILD_JOBS:-8}"
   SOC_GEMV_BACKEND=emul SOC_GEMV_TRACE=0 SOC_GEMV_BANDWIDTH=0 SOC_GEMV_STATS=0 \
     "$BUILD/native/test-attention-integration"
-  for mode in 0 1; do
-    SOC_GEMV=1 SOC_GEMV_BACKEND=emul SOC_SWIGLU=1 SOC_GEMV_DECODE_ONLY="$mode" \
+  for mode in 0 1 2; do
+    decode_only=$((mode != 0))
+    columnwise=$((mode == 2))
+    SOC_GEMV=1 SOC_GEMV_BACKEND=emul SOC_SWIGLU=1 SOC_GEMV_DECODE_ONLY="$decode_only" SOC_GEMV_COLUMNWISE="$columnwise" \
       SOC_GEMV_TRACE=0 SOC_GEMV_BANDWIDTH=0 SOC_GEMV_STATS=0 SOC_GEMV_VERIFY=0 \
       "$BUILD/native/test-decode-only"
   done
@@ -34,13 +36,13 @@ PKG=$(mktemp -d "$BUILD/package.XXXXXX")
 cp "$BUILD/arm/bin/llama-cli" "$PKG/llama-cli-attention"
 cp "$BUILD/arm/bin/llama-server" "$PKG/llama-server-attention"
 cp "$BUILD/arm/bin/test-attention-board" "$PKG/"
-cp soc/tools/run_lfm25_attention_decode_only.sh "$PKG/"
+cp soc/tools/run_lfm2_columnwise.sh "$PKG/"
 git rev-parse HEAD > "$PKG/BUILD_CHECKOUT_COMMIT.txt"
 git diff --binary HEAD > "$PKG/BUILD_CHECKOUT_DIFF.patch"
 printf 'hardware_branch=gemm-q4-f250-attention-engine\nhardware_commit=a2c00414f\nweight_max_read_burst=64\n' \
   > "$PKG/HARDWARE_BASELINE.txt"
 (cd "$PKG"; sha256sum * > SHA256SUMS)
-ARTIFACT="$PWD/attn-decode-only-lfm25-software.tar.gz"
+ARTIFACT="$PWD/attn-columnwise-lfm2-software.tar.gz"
 tar -czf "$ARTIFACT" -C "$PKG" .
 sha256sum "$ARTIFACT" > "$ARTIFACT.sha256"
 echo "SOFTWARE PACKAGE: $ARTIFACT"
