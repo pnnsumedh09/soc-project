@@ -42,6 +42,12 @@ normalized and written contiguously as 1024 F32 values. Only one token's K/V,
 queries and running state reside on chip; the full cache remains in DDR.
 There is no attention/DMA overlap with GEMV in this initial implementation.
 
+The value accumulator has 1024 distinct elements. Each pipeline slot updates
+one consecutive group of eight elements, so consecutive slots have no
+accumulator dependence. The HLS path uses native half conversion for the
+per-update FP16 rounding; C simulation checks its finite conversion results
+against the separate bit-level reference before synthesis.
+
 ## Numerical contract and acceptance
 
 KQ uses the existing NEON reduction order. V retains per-update FP16 rounding;
@@ -96,6 +102,9 @@ on disk for rollback. A new combined bitstream is necessarily required.
 
 Portable kernel/reference and cache tests pass. A native ggml build also passes
 24 integrated attention comparisons including real SET_ROWS, restore and mask/row
-mapping cases. Changed C/C++ files pass local syntax checks. Vitis, ARM cross-compilation, routed resources/timing, RTL
-co-simulation and board results require Mario/the board and are not yet claimed.
+mapping cases. The preceding Mario synthesis reported value_slots II=17 and
+16.704 ns because it inferred a distance-one accumulator dependence and placed
+manual FP16 round-trip logic on one path. The flat accumulator/native-half
+revision is awaiting Vitis C simulation and synthesis. ARM cross-compilation,
+routed resources/timing, RTL co-simulation and board results remain unclaimed.
 No throughput claim is made before the board A/B and benchmark.

@@ -4,10 +4,11 @@
 #include <string.h>
 #ifndef SOC_ATTN_HOST_TEST
 #include <hls_math.h>
+#include <hls_half.h>
 #endif
 static inline float attn_float(uint32_t u) { float f; memcpy(&f,&u,4); return f; }
 static inline uint32_t attn_bits(float f) { uint32_t u; memcpy(&u,&f,4); return u; }
-static inline float attn_half(uint16_t h) {
+static inline float attn_half_manual(uint16_t h) {
     uint32_t s=uint32_t(h&0x8000)<<16, e=(h>>10)&31, m=h&1023;
     if (!e) {
         if (!m) return attn_float(s);
@@ -20,7 +21,7 @@ static inline float attn_half(uint16_t h) {
     }
     return attn_float(s | (e==31 ? 255u : e+112)<<23 | m<<13);
 }
-static inline uint16_t attn_round_half(float f) {
+static inline uint16_t attn_round_half_manual(float f) {
     uint32_t u=attn_bits(f), sign=(u>>16)&0x8000, e=(u>>23)&255, m=u&0x7fffff;
     if (e==255) return uint16_t(sign|0x7c00|(m?0x200:0));
     if (e>142) return uint16_t(sign|0x7c00);
@@ -32,6 +33,22 @@ static inline uint16_t attn_round_half(float f) {
     }
     uint32_t a=((e-112)<<10)|(m>>13), rem=m&8191;
     return uint16_t(sign | (a + (rem>4096 || (rem==4096 && (a&1)))));
+}
+static inline float attn_half(uint16_t bits) {
+#ifndef SOC_ATTN_HOST_TEST
+    half value = static_cast<half>(static_cast<short>(bits));
+    return static_cast<float>(value);
+#else
+    return attn_half_manual(bits);
+#endif
+}
+static inline uint16_t attn_round_half(float value) {
+#ifndef SOC_ATTN_HOST_TEST
+    half rounded = static_cast<half>(value);
+    return static_cast<unsigned short>(rounded);
+#else
+    return attn_round_half_manual(value);
+#endif
 }
 static inline float attn_fma(float a,float b,float c) {
 #ifndef SOC_ATTN_HOST_TEST
