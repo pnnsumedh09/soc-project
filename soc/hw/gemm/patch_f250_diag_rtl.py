@@ -84,8 +84,16 @@ def patch_dataflow(source):
 
 def patch_compute(source):
     names = ("act_start", "act_done", "compute_start", "compute_done")
-    source = ports(source, names, "        status_ap_vld\n);\n")
-    source = declarations(source, names, "input   ap_clk;\n")
+    header = re.search(r"(module\s+soc_gemm_hw_compute_shared_groups\s*\()(.*?)(\n\);)",
+                       source, re.S)
+    if not header:
+        raise ValueError("missing compute module port list")
+    body = header.group(2).rstrip()
+    body = body.rstrip(",") + ",\n" + ",\n".join(
+        f"        diag_{name}" for name in names)
+    replacement = header.group(1) + body + header.group(3) + "\n" + "".join(
+        f"output diag_{name};\n" for name in names)
+    source = source[:header.start()] + replacement + source[header.end():]
     assignments = {}
     for name, module, signal in (
         ("act_start", "load_shared_activation_blocks", "start"),

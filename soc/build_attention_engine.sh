@@ -64,7 +64,15 @@ python3 soc/hw/attention/check_export.py soc/hw/hls_work/attention/f250/solution
 else
 python3 soc/hw/attention/check_export.py soc/hw/hls_work/attention/f250/solution | tee "$BUILD/attention-check.log"
 fi
-SOC_GEMM_HW_STAGE=export vitis_hls -f soc/hw/gemm/build_hls.tcl 2>&1 | tee "$BUILD/gemm-hls.log"
+if [[ "${SOC_GEMM_RESUME_EXPORT:-0}" == 1 ]]; then
+  [[ -n "${SOC_ATTENTION_RESUME_BUILD:-}" ]] || { echo "GEMV export reuse requires an existing build"; exit 1; }
+  test -f soc/hw/hls_work/gemm/q4_f250_b64_o8_l16_sg_co16_bw/solution/impl/export.zip || {
+    echo "GEMV export missing; rerun HLS"; exit 1;
+  }
+  echo "GEMV EXPORT REUSED"
+else
+  SOC_GEMM_HW_STAGE=export vitis_hls -f soc/hw/gemm/build_hls.tcl 2>&1 | tee "$BUILD/gemm-hls.log"
+fi
 if [[ "${SOC_GEMM_DIAGNOSTIC:-0}" == 1 ]]; then
   python3 soc/hw/gemm/patch_f250_diag_rtl.py \
     soc/hw/hls_work/gemm/q4_f250_b64_o8_l16_sg_co16_bw/solution/impl/ip \
