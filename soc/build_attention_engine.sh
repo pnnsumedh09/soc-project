@@ -16,7 +16,7 @@ if [[ -n "${SOC_ATTENTION_RESUME_BUILD:-}" ]]; then
   }
   while IFS= read -r path; do
     case "$path" in
-      soc/ATTENTION_ENGINE.md|soc/build_attention_engine.sh|soc/hw/attention/tb.cpp|soc/hw/attention/check_export.py)
+      soc/ATTENTION_ENGINE.md|soc/build_attention_engine.sh|soc/hw/attention/tb.cpp|soc/hw/attention/check_export.py|soc/hw/gemm/patch_f250_diag_rtl.py|soc/sw/hal2/soc_gemv_hal.c|soc/sw/hal2/soc_gemv_hal.h|soc/GEMV_COUNTERS.md)
         cp "$ROOT/$path" "$BUILD/source/$path" ;;
       *) echo "Resume cannot reuse HLS after source change: $path"; exit 1 ;;
     esac
@@ -65,6 +65,11 @@ else
 python3 soc/hw/attention/check_export.py soc/hw/hls_work/attention/f250/solution | tee "$BUILD/attention-check.log"
 fi
 SOC_GEMM_HW_STAGE=export vitis_hls -f soc/hw/gemm/build_hls.tcl 2>&1 | tee "$BUILD/gemm-hls.log"
+if [[ "${SOC_GEMM_DIAGNOSTIC:-0}" == 1 ]]; then
+  python3 soc/hw/gemm/patch_f250_diag_rtl.py \
+    soc/hw/hls_work/gemm/q4_f250_b64_o8_l16_sg_co16_bw/solution/impl/ip \
+    2>&1 | tee "$BUILD/gemm-counter-patch.log"
+fi
 SOC_ATTENTION=1 SOC_GEMM_BUILD_STAGE=bitstream vivado -mode batch -source soc/hw/vivado/gemm/build_vivado.tcl 2>&1 | tee "$BUILD/route.log"
 (
  unset LD_LIBRARY_PATH

@@ -2,6 +2,7 @@
 #include "soc_repack.h"
 #include "soc_trace.h"
 #include <errno.h>
+#include <stdlib.h>
 
 static int overlap(uint64_t a, uint64_t n, uint64_t b, uint64_t m) {
     return a < b + m && b < a + n;
@@ -102,6 +103,33 @@ int soc_gemv_hal_run(soc_gemv_hal *h, const soc_gemv_job *j,
     }
     *status = h->io.read32(h->io.ctx, SOC_GEMV_REG_STATUS);
     if (*status != 0) return soc_trace_fail("HW_KERNEL_ERROR", EDOM, "kernel_status=%u", *status);
+    const char *diag = getenv("SOC_GEMV_DIAG");
+    if (diag && diag[0] == '1' && diag[1] == '\0' && columns == 1 &&
+        ((fused && j->rows == 9216 && j->nb == 32) ||
+         (!fused && j->rows == 1024 && j->nb == 144) ||
+         (!fused && j->rows == 65536 && j->nb == 32))) {
+        static unsigned samples[3];
+        unsigned shape = fused ? 0 : (j->nb == 144 ? 1 : 2);
+        if (samples[shape]++ < 8) {
+            uint32_t count[19];
+            for (uint32_t i = 0; i < 19; ++i) {
+                h->io.write32(h->io.ctx, SOC_GEMV_REG_DIAG_SELECT, i);
+                count[i] = h->io.read32(h->io.ctx, SOC_GEMV_REG_DIAG_DATA);
+            }
+            if (count[0] != 0x46324433u)
+                return soc_trace_fail("HW_DIAG_MISMATCH", EPROTO,
+                                      "expected=F2D3 observed=0x%08x; load the matching counter overlay", count[0]);
+            soc_trace_printf("soc_gemv hw_diag M=%u nb=%u fused=%d elapsed_ns=%llu "
+                             "cycles=%u q_full=%u s_full=%u q_empty=%u s_empty=%u out_full=%u slots=%u "
+                             "w_ar_stall=%u w_r_beats=%u w_r_gap=%u "
+                             "s_ar_stall=%u s_r_beats=%u s_r_gap=%u "
+                             "x_ar_stall=%u x_r_beats=%u x_r_gap=%u act_cycles=%u compute_cycles=%u\n",
+                             j->rows, j->nb, fused, (unsigned long long)elapsed_ns,
+                             count[1], count[2], count[3], count[4], count[5], count[6], count[7],
+                             count[8], count[9], count[10], count[11], count[12], count[13],
+                             count[14], count[15], count[16], count[17], count[18]);
+        }
+    }
     soc_trace_log("HW_STATUS_OK", "kernel_status=0 output_sync_pending=1");
     soc_trace_bandwidth(j->rows, j->nb, columns, fused, elapsed_ns);
     return 0;
