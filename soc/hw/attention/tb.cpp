@@ -39,11 +39,17 @@ static void reference(const std::vector<attn_word> &k,const std::vector<attn_wor
 int main() {
     unsigned seed=7;auto rnd=[&](){seed=seed*1664525+1013904223;return float(int(seed>>16)-32768)/32768;};
     float q[1024],out[1024],ref[1024];for(float &x:q)x=rnd();
+#ifdef SOC_ATTN_RTL_SMOKE
+    constexpr int capacity=8;
+    for(int n: {0,1,8}) {
+#else
+    constexpr int capacity=513;
     for(int n: {0,1,31,256,513}) {
+#endif
         int rows=n?n:1;
-        std::vector<attn_word> k(513*64),v(513*64);
+        std::vector<attn_word> k(capacity*64),v(capacity*64);
         for(size_t i=0;i<k.size();++i)for(int j=0;j<8;++j){put(k[i],j,attn_round_half(rnd()));put(v[i],j,attn_round_half(rnd()));}
-        std::vector<uint64_t> cols(513);
+        std::vector<uint64_t> cols(capacity);
         for(int i=0;i<n;++i) {
             int r=(i*17)%rows;float m=i%11==3?-INFINITY:(i%5==1?-0.25f:0);
             if(i%13==6)r=-1;

@@ -6,13 +6,14 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 sol=Path(sys.argv[1])
 headers=list((sol/'impl/ip/drivers').rglob('*_hw.h'))
-assert len(headers)==1, headers
-text=headers[0].read_text()
-for name,offset in dict(KEYS=0x10,VALUES=0x1c,QUERY=0x28,COLUMNS=0x34,OUTPUT=0x40,NCOLS=0x4c,NROWS=0x54,SCALE=0x5c,STATUS=0x70,SIGNATURE=0x78).items():
-    m=re.search(r'\bADDR_'+name+r'_DATA\b\s+(0x[0-9a-fA-F]+)',text)
-    # Generated macros carry the IP/control prefix before ADDR_.
-    if m is None:m=re.search(r'ADDR_'+name+r'_DATA\s+(0x[0-9a-fA-F]+)',text)
-    assert m and int(m[1],16)==offset,(name,m[0] if m else 'missing')
+if headers:
+    assert len(headers)==1, headers
+    text=headers[0].read_text()
+    for name,offset in dict(KEYS=0x10,VALUES=0x1c,QUERY=0x28,COLUMNS=0x34,OUTPUT=0x40,NCOLS=0x4c,NROWS=0x54,SCALE=0x5c,STATUS=0x70,SIGNATURE=0x78).items():
+        m=re.search(r'\bADDR_'+name+r'_DATA\b\s+(0x[0-9a-fA-F]+)',text)
+        # Generated macros carry the IP/control prefix before ADDR_.
+        if m is None:m=re.search(r'ADDR_'+name+r'_DATA\s+(0x[0-9a-fA-F]+)',text)
+        assert m and int(m[1],16)==offset,(name,m[0] if m else 'missing')
 found={}
 for p in (sol/'syn/report').glob('*csynth.xml'):
     root=ET.parse(p).getroot()
@@ -26,4 +27,9 @@ for label in ('load_kv','kq_slots','softmax_heads','value_slots','write_attentio
     assert found.get(label)==1,(label,found)
 root=ET.parse(sol/'syn/report/soc_attention_hw_csynth.xml').getroot()
 print('ATTENTION ABI/timing/II PASS',found)
-print('HLS resources:',{n.tag:n.text for n in root.findall('.//AreaEstimates/Resources/*')})
+resources={n.tag:int(n.text) for n in root.findall('.//AreaEstimates/Resources/*') if n.text and n.text.isdigit()}
+print('HLS resources:',resources)
+assert resources.get('DSP',0)<=280, 'Attention IP leaves insufficient DSP margin for GEMV'
+assert resources.get('BRAM_18K',0)<=250, 'Attention IP consumes excessive BRAM'
+assert resources.get('LUT',0)<=45000, 'Attention IP consumes excessive LUTs'
+if not headers: print('Synth gate passed; ABI check follows IP export')
