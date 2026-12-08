@@ -105,6 +105,9 @@ Portable kernel/reference and cache tests pass. A native ggml build also passes
 mapping cases. The preceding Mario synthesis reported value_slots II=17 and
 16.704 ns because it inferred a distance-one accumulator dependence and placed
 manual FP16 round-trip logic on one path. The flat accumulator revision is
-awaiting Vitis C simulation and synthesis. ARM cross-compilation,
+now verified at II=1 and 342.47 MHz estimated Fmax. The first RTL co-simulation
+attempt failed while creating C test vectors. Its smoke test allocated eight
+rows despite 513-row AXI interface depths, a likely cause. The test buffers now match those
+depths; RTL co-simulation still needs to be rerun. ARM cross-compilation,
 routed resources/timing, RTL co-simulation and board results remain unclaimed.
 No throughput claim is made before the board A/B and benchmark.

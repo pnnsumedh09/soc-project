@@ -39,11 +39,12 @@ static void reference(const std::vector<attn_word> &k,const std::vector<attn_wor
 int main() {
     unsigned seed=7;auto rnd=[&](){seed=seed*1664525+1013904223;return float(int(seed>>16)-32768)/32768;};
     float q[1024],out[1024],ref[1024];for(float &x:q)x=rnd();
+    // The co-simulation wrapper snapshots the declared m_axi interface depths,
+    // even when a smoke case uses fewer rows or descriptors.
+    constexpr int capacity=513;
 #ifdef SOC_ATTN_RTL_SMOKE
-    constexpr int capacity=8;
     for(int n: {0,1,8}) {
 #else
-    constexpr int capacity=513;
     for(int n: {0,1,31,256,513}) {
 #endif
         int rows=n?n:1;
