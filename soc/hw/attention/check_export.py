@@ -15,11 +15,24 @@ headers=list((sol/'impl/ip/drivers').rglob('xsoc_attention_hw_hw.h'))
 if headers:
     assert len(headers)==1, headers
     text=headers[0].read_text()
-    for name,offset in dict(KEYS=0x10,VALUES=0x1c,QUERY=0x28,COLUMNS=0x34,OUTPUT=0x40,NCOLS=0x4c,NROWS=0x54,SCALE=0x5c,STATUS=0x70,SIGNATURE=0x78).items():
-        m=re.search(r'\bADDR_'+name+r'_DATA\b\s+(0x[0-9a-fA-F]+)',text)
-        # Generated macros carry the IP/control prefix before ADDR_.
-        if m is None:m=re.search(r'ADDR_'+name+r'_DATA\s+(0x[0-9a-fA-F]+)',text)
-        assert m and int(m[1],16)==offset,(name,m[0] if m else 'missing')
+    macros={name:int(value,16) for name,value in re.findall(
+        r'ADDR_([A-Z0-9_]+)_DATA\s+(0x[0-9a-fA-F]+)',text)}
+    # m_axi bundle names appear in the control map for pointer arguments.
+    expected={
+        ('KEYS_OFFSET','KEYS'):0x10,
+        ('VALUES_OFFSET','VALUES'):0x1c,
+        ('QUERY',):0x28,
+        ('COLUMNS',):0x34,
+        ('OUTPUT_R_OFFSET','OUTPUT'):0x40,
+        ('NCOLS',):0x4c,
+        ('NROWS',):0x54,
+        ('SCALE',):0x5c,
+        ('STATUS',):0x70,
+        ('SIGNATURE',):0x78,
+    }
+    for names,offset in expected.items():
+        actual={name:macros[name] for name in names if name in macros}
+        assert actual and all(value==offset for value in actual.values()),(names,hex(offset),actual,macros)
 found={}
 for p in files:
     root=ET.parse(p).getroot()
