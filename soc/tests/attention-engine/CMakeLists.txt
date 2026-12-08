@@ -15,3 +15,7 @@ set_source_files_properties("${REPO}/soc/hw/attention/attention.cpp" PROPERTIES 
 add_executable(test-attention-integration test_board.cpp)
 target_link_libraries(test-attention-integration PRIVATE ggml ggml-cpu)
 target_compile_features(test-attention-integration PRIVATE cxx_std_17)
+add_executable(test-decode-only ../test_decode_only_graph.cpp)
+target_include_directories(test-decode-only PRIVATE "${REPO}/soc/sw/gemv")
+target_link_libraries(test-decode-only PRIVATE ggml ggml-cpu)
+target_compile_features(test-decode-only PRIVATE cxx_std_17)

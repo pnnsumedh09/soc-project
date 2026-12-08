@@ -6,10 +6,16 @@ BUILD=$(mktemp -d "$PWD/attn-decode-only-build.XXXXXX")
 (
   unset LD_LIBRARY_PATH
   CMAKE=${CMAKE:-/usr/bin/cmake}
-  "$CMAKE" -S soc/tests/attention-engine -B "$BUILD/native" -DCMAKE_BUILD_TYPE=Release
-  "$CMAKE" --build "$BUILD/native" --target test-attention-integration -j"${SOC_BUILD_JOBS:-8}"
+  "$CMAKE" -S soc/tests/attention-engine -B "$BUILD/native" -DCMAKE_BUILD_TYPE=Release \
+    -DGGML_SOC_GEMM_COMPUTE_ORDER=ON -DGGML_LLAMAFILE=OFF
+  "$CMAKE" --build "$BUILD/native" --target test-attention-integration test-decode-only -j"${SOC_BUILD_JOBS:-8}"
   SOC_GEMV_BACKEND=emul SOC_GEMV_TRACE=0 SOC_GEMV_BANDWIDTH=0 SOC_GEMV_STATS=0 \
     "$BUILD/native/test-attention-integration"
+  for mode in 0 1; do
+    SOC_GEMV=1 SOC_GEMV_BACKEND=emul SOC_SWIGLU=1 SOC_GEMV_DECODE_ONLY="$mode" \
+      SOC_GEMV_TRACE=0 SOC_GEMV_BANDWIDTH=0 SOC_GEMV_STATS=0 SOC_GEMV_VERIFY=0 \
+      "$BUILD/native/test-decode-only"
+  done
 ) 2>&1 | tee "$BUILD/native.log"
 
 (
@@ -19,7 +25,7 @@ BUILD=$(mktemp -d "$PWD/attn-decode-only-build.XXXXXX")
     -DCMAKE_TOOLCHAIN_FILE="${SOC_TOOLCHAIN:-/home/projects/gerstl/ece382m/ultra96_toolchain.cmake}" \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
     -DGGML_SOC_GEMV=ON -DGGML_SOC_GEMV_FPGA=ON -DGGML_SOC_GEMV_XRT=ON -DGGML_SOC_ATTENTION=ON \
-    -DGGML_SOC_GEMM_COMPUTE_ORDER=ON -DGGML_SOC_GEMM_WEIGHT_BITS=4 -DGGML_CPU_REPACK=OFF \
+    -DGGML_SOC_GEMM_COMPUTE_ORDER=ON -DGGML_SOC_GEMM_WEIGHT_BITS=4 -DGGML_CPU_REPACK=OFF -DGGML_LLAMAFILE=OFF \
     -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
   "$CMAKE" --build "$BUILD/arm" --target llama-cli llama-server test-attention-board -j"${SOC_BUILD_JOBS:-8}"
 ) 2>&1 | tee "$BUILD/software.log"

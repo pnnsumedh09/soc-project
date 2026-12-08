@@ -34,24 +34,32 @@ PY
 RESULTS=$(mktemp -d "$DEST/lfm25-attention-decode-only.XXXXXX")
 echo "Results: $RESULTS"
 COMMON_ENV=(
+  -u SOC_DECODE_PROFILE_PATH -u SOC_LLM_PROFILE_PATH -u SOC_ATTN_PROFILE_PATH -u SOC_ATTN_PASS_PATH
   SOC_GEMV=1 SOC_GEMV_DECODE_ONLY=1 SOC_GEMV_BACKEND=fpga SOC_GEMV_STRICT=1 SOC_SWIGLU=1
+  SOC_GEMV_OUTPUT_CACHEABLE=1 SOC_GEMV_VERIFY=0
   SOC_GEMV_TRACE=0 SOC_GEMV_PROFILE=0 SOC_GEMV_BANDWIDTH=0 SOC_GEMV_STATS=1
   SOC_ATTN_FPGA=1 SOC_ATTN_NEON_KQ=1 SOC_ATTN_NEON_VALUE=0
   SOC_ATTN_REGISTER_VALUE=1 SOC_ATTN_REGISTER_KQ=1 SOC_ATTN_STAGE_KV=1
-  SOC_ATTN_PAIR_VALUE=1 SOC_ATTN_VECTOR_EXP=0 SOC_ATTN_PROFILE=0
-  SOC_LLM_PROFILE=0
+  SOC_ATTN_PAIR_VALUE=1 SOC_ATTN_VECTOR_EXP=0 SOC_ATTN_PROFILE=0 SOC_ATTN_PASS_PROFILE=0
+  SOC_LLM_PROFILE=0 SOC_LLM_PROFILE_NODES=0
 )
+printf '%s\n' "${COMMON_ENV[@]}" > "$RESULTS/settings.txt"
 
+echo 'Running FPGA attention numerical and KV-cache checks...'
 taskset -c 0 env "${COMMON_ENV[@]}" SOC_ATTN_FPGA_VERIFY=1 \
   "$DEST/test-attention-board" > "$RESULTS/attention-numerical.log" 2>&1
 grep -q 'ATTENTION BOARD NUMERICAL AND CACHE TESTS PASS' "$RESULTS/attention-numerical.log"
 
+echo 'Running LFM2.5 smoke test with CPU prefill and FPGA decode...'
 taskset -c 0 env "${COMMON_ENV[@]}" SOC_ATTN_FPGA_VERIFY=1 \
   "$DEST/llama-cli-attention" \
   -m "$MODEL" -p 'The capital of France is' -n 8 -c 512 -b 512 -ub 8 \
   -t 1 -tb 1 -fa on --temp 0 --seed 1 --single-turn \
   > "$RESULTS/model-smoke.log" 2>&1
 grep -q 'soc_gemv: enabled (backend=fpga' "$RESULTS/model-smoke.log"
+grep -q 'soc_gemv XRT: .*output_cacheable=1' "$RESULTS/model-smoke.log" || {
+  echo "Cacheable output was not enabled; see $RESULTS/model-smoke.log"; exit 1;
+}
 grep -Eq 'N=1 [1-9][0-9]*, N>1 0' "$RESULTS/model-smoke.log" || {
   echo "Expected FPGA decode GEMV and CPU prefill GEMM; see $RESULTS/model-smoke.log"; exit 1;
 }
