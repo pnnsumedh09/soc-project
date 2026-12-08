@@ -13,6 +13,7 @@ static void fill(ggml_tensor *t,int salt) {
     else {std::vector<ggml_fp16_t> h(f.size());ggml_fp32_to_fp16_row(f.data(),h.data(),h.size());ggml_backend_tensor_set(t,h.data(),0,h.size()*2);}
 }
 int main(){
+    setenv("SOC_GEMV","0",1);
     setenv("SOC_ATTN_FPGA","1",1);setenv("SOC_ATTN_FPGA_VERIFY","1",1);
     auto backend=ggml_backend_cpu_init();ggml_backend_cpu_set_n_threads(backend,1);
     for(int length:{31,256,513})for(int mapped:{0,1}){

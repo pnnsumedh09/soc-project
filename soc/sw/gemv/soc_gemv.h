@@ -13,7 +13,7 @@
  * It does not include any ggml header; the hook passes plain pointers.
  *
  * Runtime environment variables (read once):
- *   SOC_GEMV=0            disable offload (everything runs on llama.cpp's CPU path)
+ *   SOC_GEMV=0            run GEMV/GEMM on the CPU; FPGA attention can stay enabled
  *   SOC_GEMV_BACKEND=emul override backend (default fpga with FPGA support, else emul)
  *   SOC_GEMV_VERIFY=1     recompute every offloaded GEMV with llama.cpp's vec_dot and
  *                         record the difference (slow; for testing)

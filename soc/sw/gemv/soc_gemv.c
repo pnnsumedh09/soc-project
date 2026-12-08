@@ -58,7 +58,7 @@ static slot_t g_slots[CACHE_SLOTS];
 static pthread_once_t  g_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static int g_enabled, g_verify, g_print_stats, g_strict, g_fused;
+static int g_enabled, g_backend_ready, g_verify, g_print_stats, g_strict, g_fused;
 static const soc_gemv_backend *g_be;
 static soc_gemv_stats g_st;
 
@@ -85,7 +85,7 @@ static void at_exit_handler(void)
     if (g_print_stats)
         soc_gemv_print_stats();
     soc_gemv_shutdown();
-    if (g_enabled && g_be)
+    if (g_backend_ready && g_be)
         g_be->shutdown();
 }
 
@@ -96,6 +96,11 @@ static void init_once(void)
     g_verify      = env_flag("SOC_GEMV_VERIFY", 0);
     g_print_stats = env_flag("SOC_GEMV_STATS", 1);
     g_strict      = env_flag("SOC_GEMV_STRICT", 1);
+#ifdef GGML_SOC_ATTENTION
+    int attention_requested = env_flag("SOC_ATTN_FPGA", 0);
+#else
+    int attention_requested = 0;
+#endif
     soc_trace_log("CONFIG", "enabled=%d verify=%d stats=%d strict=%d weight_bits=%d",
                   g_enabled, g_verify, g_print_stats, g_strict, SOC_GEMM_WEIGHT_BITS);
 
@@ -123,7 +128,7 @@ static void init_once(void)
     }
 
     soc_trace_log("BACKEND_SELECTED", "backend=%s enabled=%d", g_be ? g_be->name : "none", g_enabled);
-    if (g_enabled) {
+    if ((g_enabled || attention_requested) && g_be) {
         soc_trace_log("BACKEND_INIT_BEGIN", "backend=%s", g_be->name);
         errno = 0;
         int rc = g_be->init();
@@ -136,14 +141,15 @@ static void init_once(void)
             if (g_strict) abort();
             g_enabled = 0;
         } else {
+            g_backend_ready = 1;
             soc_trace_log("BACKEND_INIT_OK", "backend=%s jobs_not_started_yet=1", g_be->name);
         }
     }
     if (!g_enabled) soc_trace_log("CPU_ONLY", "offload_enabled=0 backend=%s", g_be ? g_be->name : "none");
 
-    soc_trace_printf("soc_gemv: %s (backend=%s verify=%d stats=%d strict=%d)\n",
+    soc_trace_printf("soc_gemv: %s (backend=%s verify=%d stats=%d strict=%d attention_backend_ready=%d)\n",
             g_enabled ? "enabled" : "disabled", g_be ? g_be->name : "none",
-            g_verify, g_print_stats, g_strict);
+            g_verify, g_print_stats, g_strict, attention_requested && g_backend_ready);
 
     atexit(at_exit_handler);
 }
