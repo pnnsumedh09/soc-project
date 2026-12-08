@@ -4,10 +4,31 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v vitis_hls >/dev/null || { echo 'Load Xilinx 2022.2 first'; exit 1; }
 command -v vivado >/dev/null
-BUILD=$(mktemp -d "$PWD/attention-build.XXXXXX")
-# Snapshot tracked source and working-tree modifications; omit untracked build artifacts.
-git ls-files -z > "$BUILD/source-list"
-python3 - "$BUILD" <<'PY'
+ROOT=$PWD
+if [[ -n "${SOC_ATTENTION_RESUME_BUILD:-}" ]]; then
+  BUILD=$(realpath "$SOC_ATTENTION_RESUME_BUILD")
+  test -d "$BUILD/source/soc/hw/hls_work/attention/f250/solution/impl/ip" || {
+    echo "Resume requires exported attention IP in $BUILD"; exit 1;
+  }
+  BASE=$(cat "$BUILD/BUILD_CHECKOUT_COMMIT.txt")
+  git merge-base --is-ancestor "$BASE" HEAD || {
+    echo "Resume checkout does not descend from $BASE"; exit 1;
+  }
+  while IFS= read -r path; do
+    case "$path" in
+      soc/ATTENTION_ENGINE.md|soc/build_attention_engine.sh|soc/hw/attention/tb.cpp|soc/hw/attention/check_export.py)
+        cp "$ROOT/$path" "$BUILD/source/$path" ;;
+      *) echo "Resume cannot reuse HLS after source change: $path"; exit 1 ;;
+    esac
+  done < <(git diff --name-only "$BASE" HEAD)
+  git rev-parse HEAD > "$BUILD/BUILD_CHECKOUT_COMMIT.txt"
+  git diff --binary HEAD > "$BUILD/BUILD_CHECKOUT_DIFF.patch"
+  echo "ATTENTION RESUME: $BUILD"
+else
+  BUILD=$(mktemp -d "$PWD/attention-build.XXXXXX")
+  # Snapshot tracked source and working-tree modifications; omit untracked build artifacts.
+  git ls-files -z > "$BUILD/source-list"
+  python3 - "$BUILD" <<'PY'
 import sys, pathlib, shutil
 b=pathlib.Path(sys.argv[1]); dest=b/'source';dest.mkdir()
 for raw in (b/'source-list').read_bytes().split(b'\0'):
@@ -16,15 +37,17 @@ for raw in (b/'source-list').read_bytes().split(b'\0'):
     if p.is_file():
         q=dest/p;q.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(p,q)
 PY
-git rev-parse HEAD > "$BUILD/BUILD_CHECKOUT_COMMIT.txt"
-git diff --binary HEAD > "$BUILD/BUILD_CHECKOUT_DIFF.patch"
-echo "ATTENTION BUILD: $BUILD"
+  git rev-parse HEAD > "$BUILD/BUILD_CHECKOUT_COMMIT.txt"
+  git diff --binary HEAD > "$BUILD/BUILD_CHECKOUT_DIFF.patch"
+  echo "ATTENTION BUILD: $BUILD"
+fi
 cd "$BUILD/source"
 export SOC_GEMM_WEIGHT_BITS=4 SOC_GEMM_HW_MHZ=250 SOC_GEMM_LANES=16
 export SOC_GEMM_HW_BURST=64 SOC_GEMM_HW_OUTSTANDING=8 SOC_GEMM_HW_PART=xczu3eg-sbva484-1-i
 export SOC_GEMM_BOARD_PART=avnet.com:ultra96v2:part0:1.2
 export SOC_GEMM_BOARD_REPO="${SOC_GEMM_BOARD_REPO:-/misc/scratch/$USER/project/XilinxBoardStore/boards/Avnet}"
 unset SOC_GEMM_PS_CONFIG
+if [[ -z "${SOC_ATTENTION_RESUME_BUILD:-}" ]]; then
 bash soc/tests/attention-engine/run_host.sh 2>&1 | tee "$BUILD/host-tests.log"
 (
  unset LD_LIBRARY_PATH
@@ -38,6 +61,9 @@ SOC_ATTENTION_HLS_STAGE=synth vitis_hls -f soc/hw/attention/build_hls.tcl 2>&1 |
 python3 soc/hw/attention/check_export.py soc/hw/hls_work/attention/f250/solution | tee "$BUILD/attention-synth-check.log"
 SOC_ATTENTION_HLS_STAGE=export vitis_hls -f soc/hw/attention/build_hls.tcl 2>&1 | tee "$BUILD/attention-hls.log"
 python3 soc/hw/attention/check_export.py soc/hw/hls_work/attention/f250/solution | tee "$BUILD/attention-check.log"
+else
+python3 soc/hw/attention/check_export.py soc/hw/hls_work/attention/f250/solution | tee "$BUILD/attention-check.log"
+fi
 SOC_GEMM_HW_STAGE=export vitis_hls -f soc/hw/gemm/build_hls.tcl 2>&1 | tee "$BUILD/gemm-hls.log"
 SOC_ATTENTION=1 SOC_GEMM_BUILD_STAGE=bitstream vivado -mode batch -source soc/hw/vivado/gemm/build_vivado.tcl 2>&1 | tee "$BUILD/route.log"
 (

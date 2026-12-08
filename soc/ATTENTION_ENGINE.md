@@ -80,6 +80,13 @@ F250 overlay, and builds ARM llama-cli, llama-server and test-attention-board.
 It prints ATTENTION PACKAGE only after every stage succeeds. An HLS, numerical,
 ABI or timing failure stops the build; do not deploy partial outputs.
 
+If attention IP export has already completed but a later checker failed, set
+`SOC_ATTENTION_RESUME_BUILD` to that `attention-build.*` directory and run the
+same script. Resume accepts only documentation, build-script, testbench, and
+attention-checker changes since that build's source commit. It rechecks the
+exported attention IP, then continues with GEMM, routing, and software without
+repeating attention synthesis or co-simulation.
+
 Copy that tar.gz to the Mac, disconnect the Mario VPN, copy it to a new board
 /tmp/name.XXXXXX folder as xilinx, then extract and copy as root into a new
 /soc_final/gemm_board directory. Verify SHA256SUMS after copying.

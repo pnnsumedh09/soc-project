@@ -11,7 +11,7 @@ if not reports.is_dir():
 files=list(reports.glob('*csynth.xml'))
 if not files:
     raise SystemExit(f'No csynth.xml reports in {reports} (check BUILD path)')
-headers=list((sol/'impl/ip/drivers').rglob('*_hw.h'))
+headers=list((sol/'impl/ip/drivers').rglob('xsoc_attention_hw_hw.h'))
 if headers:
     assert len(headers)==1, headers
     text=headers[0].read_text()
