@@ -30,6 +30,11 @@ extern "C" {
     typedef struct ggml_backend_device * ggml_backend_dev_t;
 
 
+    // Private SoC cache observer. Called before host memory is changed or released.
+    typedef void (*ggml_soc_write_observer)(const void *, size_t);
+    GGML_API void ggml_soc_set_write_observer(ggml_soc_write_observer observer);
+    GGML_API void ggml_soc_notify_write(const void * data, size_t size);
+
     //
     // Backend buffer type
     //

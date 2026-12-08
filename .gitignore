@@ -164,3 +164,6 @@ AGENTS.local.md
 /.Xil/
 /vivado*.jou
 /vivado*.log
+
+# Isolated attention engine build snapshots and packages
+/attention-build.*/

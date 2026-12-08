@@ -28,6 +28,10 @@ typedef struct buffer {
     unsigned flags;
 } buffer;
 
+#ifdef GGML_SOC_ATTENTION
+static volatile uint32_t *attn_regs;
+#endif
+
 enum {
     PROFILE_X_COPY, PROFILE_X_SYNC, PROFILE_Y_PREPARE,
     PROFILE_OWNERSHIP, PROFILE_HAL, PROFILE_Y_SYNC, PROFILE_Y_COPY, PROFILE_PHASES
@@ -246,6 +250,10 @@ static void shutdown_backend(void) {
     if (g.hal.poisoned) quarantine();
     print_profile();
     g.ready = 0;
+#ifdef GGML_SOC_ATTENTION
+    if(attn_regs) munmap((void *)attn_regs,65536);
+    attn_regs=NULL;
+#endif
     while (g.buffers) release(g.buffers);
     g.x = g.y = NULL;
     g.x_capacity = g.y_capacity = 0;
@@ -479,3 +487,53 @@ const soc_gemv_backend soc_gemv_backend_fpga = {
     "fpga", init_backend, shutdown_backend, alloc_backend, free_backend,
     sync_to_device_backend, run_backend
 };
+
+#ifdef GGML_SOC_ATTENTION
+#include "soc_attention.h"
+
+int soc_attention_dma_alloc(size_t bytes,void **cpu,uint64_t *device,void **handle) {
+    if(!g.ready) return fail(ENODEV);
+    buffer *b;
+    if(allocate_buffer(bytes,XCL_BO_FLAGS_CACHEABLE,&b)) return -1;
+    *cpu=b->cpu; *device=b->device; *handle=b; return 0;
+}
+void soc_attention_dma_free(void *handle) { if(handle) release((buffer *)handle); }
+int soc_attention_dma_sync(void *handle,size_t offset,size_t bytes,int from_device) {
+    buffer *b=(buffer *)handle;
+    if(!b || offset>b->bytes || bytes>b->bytes-offset) return fail(EINVAL);
+    barrier(NULL);
+    int rc=g.sync(g.device,b->bo,from_device?XCL_BO_SYNC_BO_FROM_DEVICE:XCL_BO_SYNC_BO_TO_DEVICE,bytes,offset);
+    barrier(NULL); return rc?fail(EIO):0;
+}
+static uint32_t attn_read(unsigned reg) { uint32_t v=attn_regs[reg/4];barrier(NULL);return v; }
+static void attn_write(unsigned reg,uint32_t v) {barrier(NULL);attn_regs[reg/4]=v;barrier(NULL);}
+int soc_attention_submit(const uint64_t ptrs[5],unsigned cols,unsigned rows,float scale) {
+    if(!g.ready || !rows || rows>4096 || cols>4096) return fail(EINVAL);
+    if(!attn_regs) {
+        void *p=mmap(NULL,65536,PROT_READ|PROT_WRITE,MAP_SHARED,g.control_fd,0xa0010000ull);
+        if(p==MAP_FAILED) return fail(errno);
+        attn_regs=p;
+    }
+    uint32_t ctrl=attn_read(0);
+    if(!(ctrl&4) || (ctrl&129)) return fail(EBUSY);
+    const unsigned offsets[5]={0x10,0x1c,0x28,0x34,0x40};
+    for(unsigned i=0;i<5;++i) {
+        if(!ptrs[i] || ptrs[i]>=0x80000000ull || ptrs[i]%64) return fail(EINVAL);
+        attn_write(offsets[i],(uint32_t)ptrs[i]);attn_write(offsets[i]+4,0);
+    }
+    uint32_t scale_bits;memcpy(&scale_bits,&scale,4);
+    attn_write(0x4c,cols);attn_write(0x54,rows);attn_write(0x5c,scale_bits);
+    (void)attn_read(0x74); (void)attn_read(0x7c);
+    if(marker('1')) return -1;
+    uint64_t start=now_ns(NULL);attn_write(0,1);
+    int done=0;
+    for(;;) {
+        ctrl=attn_read(0);done|=!!(ctrl&2);
+        if(done && (ctrl&4) && !(ctrl&1)) break;
+        if(now_ns(NULL)-start>g.timeout) {g.hal.poisoned=1;quarantine();}
+    }
+    if(marker('0')) {g.hal.poisoned=1;quarantine();}
+    if(!(attn_read(0x74)&1) || !(attn_read(0x7c)&1) || attn_read(0x78)!=0x41545431u || attn_read(0x70)!=0) return fail(EPROTO);
+    return 0;
+}
+#endif

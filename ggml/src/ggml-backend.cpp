@@ -1,3 +1,4 @@
+#include <atomic>
 // Note: porting this file to C++ is a work in progress
 
 #ifdef _WIN32
@@ -258,6 +259,9 @@ void ggml_backend_buffer_free(ggml_backend_buffer_t buffer) {
         return;
     }
 
+    if (ggml_backend_buffer_is_host(buffer) && buffer->iface.get_base && buffer->size) {
+        ggml_soc_notify_write(ggml_backend_buffer_get_base(buffer), buffer->size);
+    }
     if (buffer->iface.free_buffer != NULL) {
         buffer->iface.free_buffer(buffer);
     }
@@ -2827,6 +2831,13 @@ static void * ggml_backend_cpu_buffer_get_base(ggml_backend_buffer_t buffer) {
     return (void *)data;
 }
 
+static std::atomic<ggml_soc_write_observer> soc_write_observer{nullptr};
+void ggml_soc_set_write_observer(ggml_soc_write_observer cb) { soc_write_observer.store(cb); }
+void ggml_soc_notify_write(const void * data, size_t size) {
+    auto cb=soc_write_observer.load(std::memory_order_acquire);
+    if (cb && size) cb(data,size);
+}
+
 static void ggml_backend_cpu_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     GGML_ASSERT(buffer);
     ggml_aligned_free(buffer->context, buffer->size);
@@ -2834,6 +2845,7 @@ static void ggml_backend_cpu_buffer_free_buffer(ggml_backend_buffer_t buffer) {
 
 static void ggml_backend_cpu_buffer_memset_tensor(ggml_backend_buffer_t buffer, struct ggml_tensor * tensor, uint8_t value, size_t offset, size_t size) {
     GGML_ASSERT(tensor);
+    ggml_soc_notify_write((char *)tensor->data + offset, size);
     memset((char *)tensor->data + offset, value, size);
 
     GGML_UNUSED(buffer);
@@ -2841,6 +2853,7 @@ static void ggml_backend_cpu_buffer_memset_tensor(ggml_backend_buffer_t buffer, 
 
 static void ggml_backend_cpu_buffer_set_tensor(ggml_backend_buffer_t buffer, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
     GGML_ASSERT(tensor);
+    ggml_soc_notify_write((char *)tensor->data + offset, size);
     memcpy((char *)tensor->data + offset, data, size);
 
     GGML_UNUSED(buffer);
@@ -2856,6 +2869,7 @@ static void ggml_backend_cpu_buffer_get_tensor(ggml_backend_buffer_t buffer, con
 static bool ggml_backend_cpu_buffer_cpy_tensor(ggml_backend_buffer_t buffer, const struct ggml_tensor * src, struct ggml_tensor * dst) {
     GGML_ASSERT(src);
     if (ggml_backend_buffer_is_host(src->buffer)) {
+        ggml_soc_notify_write(dst->data, ggml_nbytes(src));
         memcpy(dst->data, src->data, ggml_nbytes(src));
         return true;
     }
@@ -2866,6 +2880,7 @@ static bool ggml_backend_cpu_buffer_cpy_tensor(ggml_backend_buffer_t buffer, con
 
 static void ggml_backend_cpu_buffer_clear(ggml_backend_buffer_t buffer, uint8_t value) {
     GGML_ASSERT(buffer);
+    ggml_soc_notify_write(buffer->context, buffer->size);
     memset(buffer->context, value, buffer->size);
 }
 

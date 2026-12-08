@@ -1862,6 +1862,13 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
         return;
     }
 
+    // SET_ROWS marks only the modified rows. Views do not write memory.
+    if (params->ith == 0 && tensor->op != GGML_OP_SET_ROWS &&
+        tensor->op != GGML_OP_VIEW && tensor->op != GGML_OP_RESHAPE &&
+        tensor->op != GGML_OP_PERMUTE && tensor->op != GGML_OP_TRANSPOSE) {
+        ggml_soc_notify_write(tensor->data, ggml_nbytes(tensor));
+    }
+
     // extra_buffer op?
     if (ggml_cpu_extra_compute_forward(params, tensor)) {
 #ifdef GGML_SOC_GEMV

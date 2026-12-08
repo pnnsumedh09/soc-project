@@ -1,3 +1,7 @@
+#include "ggml-backend.h"
+#ifdef GGML_SOC_ATTENTION
+#include "soc_attention.h"
+#endif
 #include "ops.h"
 
 #include "ggml-cpu.h"
@@ -5478,6 +5482,7 @@ static void ggml_compute_forward_set_rows_impl(
                 const int64_t i1 = *(idx_t *) ((char *) src1->data + i10*nb10 + i11*nb11 + i12*nb12);
 
                 GGML_ASSERT(i1 >= 0 && i1 < ne1);
+                ggml_soc_notify_write((char *) dst->data + i1*nb1 + i02*nb2 + i03*nb3, ggml_row_size(dst->type, nc));
 
                 if constexpr (std::is_same_v<src_t, float>) {
                     from_float(
@@ -9753,6 +9758,18 @@ static void ggml_compute_forward_flash_attn_ext_f16(
 void ggml_compute_forward_flash_attn_ext(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
+#ifdef GGML_SOC_ATTENTION
+    if (params->nth == 1 && !params->use_ref && soc_attention_try(dst)) {
+        if (soc_attention_verify()) {
+            std::vector<float> actual((float *)dst->data, (float *)dst->data + 1024);
+            ggml_compute_forward_flash_attn_ext_f16(params, dst);
+            soc_attention_check(actual.data(), (const float *)dst->data, 1024);
+            memcpy(dst->data,actual.data(),4096);
+        }
+        return;
+    }
+#endif
+
     switch (ggml_prec_get_acc(dst)) {
         case GGML_PREC_UNDEFINED:
         case GGML_PREC_F32:

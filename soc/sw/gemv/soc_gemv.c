@@ -613,3 +613,6 @@ void soc_gemv_shutdown(void)
     g_ref_cap = 0;
     pthread_mutex_unlock(&g_lock);
 }
+
+void soc_engine_lock(void) { pthread_once(&g_once, init_once); pthread_mutex_lock(&g_lock); }
+void soc_engine_unlock(void) { pthread_mutex_unlock(&g_lock); }

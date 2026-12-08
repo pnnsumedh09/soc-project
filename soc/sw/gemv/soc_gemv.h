@@ -40,6 +40,8 @@ typedef void (*soc_vec_dot_fn)(int n, float *s, size_t bs, const void *x, size_t
  * initialized. Thread-safe; the answer never changes after the first call,
  * so every compute thread takes the same branch. */
 int soc_gemv_enabled(void);
+void soc_engine_lock(void);
+void soc_engine_unlock(void);
 
 #define SOC_GEMM_MAX_COLUMNS 4096
 /* Mirrors SOC_GEMM_HW_N_TILE in the current shared GEMM kernel. */

@@ -232,6 +232,11 @@ endif()
 #
 
 add_subdirectory(src)
+if(GGML_SOC_ATTENTION)
+    add_executable(test-attention-board soc/tests/attention-engine/test_board.cpp)
+    target_link_libraries(test-attention-board PRIVATE ggml ggml-cpu)
+    target_compile_features(test-attention-board PRIVATE cxx_std_17)
+endif()
 
 #
 # utils, programs, examples and tests

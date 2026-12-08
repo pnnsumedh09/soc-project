@@ -95,10 +95,18 @@ if {($board_part eq "") == ($ps_config eq "")} {
     error "Set exactly one of SOC_GEMM_BOARD_PART or SOC_GEMM_PS_CONFIG (see README.md)"
 }
 if {$ps_config ne "" && ![file isfile $ps_config]} { error "Missing PS configuration: $ps_config" }
+set attention [setting SOC_ATTENTION 0]
+set attention_repo [file normalize "$here/../../hls_work/attention/f250/solution/impl/ip"]
+if {$attention eq "1"} {
+    if {![file exists "$attention_repo/component.xml"] || $mhz != 250} {error "Missing F250 attention IP"}
+    append tag "_attn1"
+}
 set work [file normalize "$here/../gemm_$tag"]
 create_project -force gemm $work -part $project_part
 if {$board_part ne ""} { set_property board_part $board_part [current_project] }
-set_property ip_repo_paths [list $ip_repo] [current_project]
+set repos [list $ip_repo]
+if {$attention eq "1"} {lappend repos $attention_repo}
+set_property ip_repo_paths $repos [current_project]
 update_ip_catalog
 create_bd_design soc_gemm
 set ps [create_bd_cell -type ip -vlnv xilinx.com:ip:zynq_ultra_ps_e:3.4 zynq_ultra_ps_e_0]
@@ -207,6 +215,7 @@ foreach {port segment} {
         -target_address_space [get_bd_addr_spaces gemm_0/Data_m_axi_$port] \
         [get_bd_addr_segs $ps/$segment] -force
 }
+if {$attention eq "1"} {source "$here/../../attention/connect.tcl"}
 validate_bd_design
 # Check inferred properties AND actual nets after propagation, before saving or
 # generating any hardware. A mismatch must abort both bd and bitstream stages.
