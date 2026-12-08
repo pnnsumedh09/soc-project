@@ -34,6 +34,7 @@ git diff --binary HEAD > "$PKG/BUILD_CHECKOUT_DIFF.patch"
 printf 'hardware_branch=gemm-q4-f250-attention-engine\nhardware_commit=a2c00414f\nweight_max_read_burst=64\n' \
   > "$PKG/HARDWARE_BASELINE.txt"
 (cd "$PKG"; sha256sum * > SHA256SUMS)
-tar -czf "$PKG.tar.gz" -C "$PKG" .
-sha256sum "$PKG.tar.gz" > "$PKG.tar.gz.sha256"
-echo "SOFTWARE PACKAGE: $PKG.tar.gz"
+ARTIFACT="$PWD/attn-cpu-gemm-lfm25-software.tar.gz"
+tar -czf "$ARTIFACT" -C "$PKG" .
+sha256sum "$ARTIFACT" > "$ARTIFACT.sha256"
+echo "SOFTWARE PACKAGE: $ARTIFACT"
