@@ -36,13 +36,13 @@ PKG=$(mktemp -d "$BUILD/package.XXXXXX")
 cp "$BUILD/arm/bin/llama-cli" "$PKG/llama-cli-attention"
 cp "$BUILD/arm/bin/llama-server" "$PKG/llama-server-attention"
 cp "$BUILD/arm/bin/test-attention-board" "$PKG/"
-cp soc/tools/run_lfm2_columnwise.sh "$PKG/"
+cp soc/tools/run_lfm2_columnwise.sh soc/tools/run_gemv_only_lfm25.sh "$PKG/"
 git rev-parse HEAD > "$PKG/BUILD_CHECKOUT_COMMIT.txt"
 git diff --binary HEAD > "$PKG/BUILD_CHECKOUT_DIFF.patch"
-printf 'hardware_branch=gemm-q4-f250-attention-engine\nhardware_commit=a2c00414f\nweight_max_read_burst=64\n' \
+printf 'hardware_branch=gemm-q4-f250-attn-gemv-only-area\nhardware_commit=2a9163d5d\ngemv_only=1\nweight_max_read_burst=64\n' \
   > "$PKG/HARDWARE_BASELINE.txt"
 (cd "$PKG"; sha256sum * > SHA256SUMS)
-ARTIFACT="$PWD/attn-columnwise-lfm2-software.tar.gz"
+ARTIFACT="$PWD/gemv-only-attn-lfm25-software.tar.gz"
 tar -czf "$ARTIFACT" -C "$PKG" .
 sha256sum "$ARTIFACT" > "$ARTIFACT.sha256"
 echo "SOFTWARE PACKAGE: $ARTIFACT"

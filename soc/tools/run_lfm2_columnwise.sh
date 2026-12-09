@@ -4,8 +4,9 @@ set -euo pipefail
 DEST=$(cd "$(dirname "$0")" && pwd)
 MODE=${1:-quick}
 case "$MODE" in quick|full) ;; *) echo 'Usage: run_lfm2_columnwise.sh [quick|full]' >&2; exit 2;; esac
-MODEL=/soc_final/gemm_board/q4-f250-swiglu-board/LFM2-fast-4608.gguf
-BIT=/soc_final/gemm_board/q4-f250-attention-engine.BY7btk/gemm_q4_f250_b64_o8_l16_sg_co16_bw_attn1.bit
+MODEL=${SOC_BOARD_MODEL:-/soc_final/gemm_board/q4-f250-swiglu-board/LFM2-fast-4608.gguf}
+BIT=${SOC_BOARD_BIT:-/soc_final/gemm_board/q4-f250-attention-engine.BY7btk/gemm_q4_f250_b64_o8_l16_sg_co16_bw_attn1.bit}
+RESULTS_PREFIX=${SOC_BOARD_RESULTS_PREFIX:-lfm2-columnwise}
 
 test "$(id -u)" -eq 0 || { echo 'Run as root'; exit 1; }
 test -f "$MODEL"
@@ -29,7 +30,7 @@ assert Path('/sys/class/fpga_manager/fpga0/state').read_text().strip() == 'opera
 print('Overlay:', PL.bitfile_name, 'PL MHz:', Clocks.fclk0_mhz, 'CPU kHz:', cpu_khz)
 PY
 
-RESULTS=$(mktemp -d "$DEST/lfm2-columnwise.XXXXXX")
+RESULTS=$(mktemp -d "$DEST/$RESULTS_PREFIX.XXXXXX")
 echo "Results: $RESULTS"
 sha256sum "$MODEL" > "$RESULTS/model.sha256"
 COMMON_ENV=(
@@ -49,7 +50,7 @@ taskset -c 0 env "${COMMON_ENV[@]}" SOC_ATTN_FPGA_VERIFY=1 \
   "$DEST/test-attention-board" > "$RESULTS/attention-numerical.log" 2>&1
 grep -q 'ATTENTION BOARD NUMERICAL AND CACHE TESTS PASS' "$RESULTS/attention-numerical.log"
 
-echo 'Running LFM2 with each prefill matrix column on FPGA GEMV...'
+echo "Running $MODEL with each prefill matrix column on FPGA GEMV..."
 taskset -c 0 env "${COMMON_ENV[@]}" SOC_ATTN_FPGA_VERIFY=0 \
   "$DEST/llama-cli-attention" \
   -m "$MODEL" -p 'The capital of France is' -n 64 -c 512 -b 512 -ub 8 \
@@ -66,7 +67,7 @@ grep -Eq 'columnwise GEMM[[:space:]]+[1-9][0-9]* calls' "$RESULTS/model-smoke.lo
   echo "Prefill was not split into FPGA GEMV jobs; see $RESULTS/model-smoke.log"; exit 1;
 }
 grep -Eq 'soc_attention: calls=[1-9]' "$RESULTS/model-smoke.log" || {
-  echo "LFM2 did not use FPGA attention; see $RESULTS/model-smoke.log"; exit 1;
+  echo "Model did not use FPGA attention; see $RESULTS/model-smoke.log"; exit 1;
 }
 grep -E '^\[ Prompt:|^soc_attention:|^soc_gemv stats:|^  offloaded calls|^  weights streamed|^  columnwise GEMM|^  fused SwiGLU' "$RESULTS/model-smoke.log" || true
 echo 'FPGA columnwise GEMV, fused SwiGLU, and attention smoke test passed'
