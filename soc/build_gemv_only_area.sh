@@ -17,12 +17,18 @@ export SOC_GEMM_BOARD_PART=avnet.com:ultra96v2:part0:1.2
 export SOC_GEMM_BOARD_REPO="${SOC_GEMM_BOARD_REPO:-/misc/scratch/$USER/project/XilinxBoardStore/boards/Avnet}"
 
 SOC_GEMM_HW_STAGE=export vitis_hls -f soc/hw/gemm/build_hls.tcl
+if [[ "${SOC_GEMM_HW_EARLY_PREFETCH:-0}" == 1 ]]; then
+  python3 soc/hw/gemm/check_prefetch_export.py \
+    soc/hw/hls_work/gemm/q4_f250_b64_o8_l16_sg_co16_bw_gemvonly_pf16/solution
+fi
 SOC_ATTENTION=1 SOC_GEMM_BUILD_STAGE=bitstream vivado -mode batch -source soc/hw/vivado/gemm/build_vivado.tcl
 
-STEM=gemm_q4_f250_b64_o8_l16_sg_co16_bw_gemvonly_attn1
-REPORT=soc/hw/vivado/q4_f250_b64_o8_l16_sg_co16_bw_gemvonly_attn1
+SUFFIX=
+if [[ "${SOC_GEMM_HW_EARLY_PREFETCH:-0}" == 1 ]]; then SUFFIX=_pf16; fi
+STEM=gemm_q4_f250_b64_o8_l16_sg_co16_bw_gemvonly${SUFFIX}_attn1
+REPORT=soc/hw/vivado/q4_f250_b64_o8_l16_sg_co16_bw_gemvonly${SUFFIX}_attn1
 if [[ ! -f "$REPORT/utilization.rpt" ]]; then
-  REPORT=soc/hw/vivado/gemm_q4_f250_b64_o8_l16_sg_co16_bw_gemvonly_attn1
+  REPORT=soc/hw/vivado/gemm_q4_f250_b64_o8_l16_sg_co16_bw_gemvonly${SUFFIX}_attn1
 fi
 echo "GEMV-ONLY HARDWARE: soc/hw/out/$STEM.{bit,hwh,xsa}"
 echo "GEMV-ONLY REPORTS: $REPORT"

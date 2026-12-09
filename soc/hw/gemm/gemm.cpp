@@ -140,6 +140,8 @@ q4_reduce_4_to_2:
 
 static void load_shared_quants(
                  const soc_gemm_word *w_quants,
+                 const soc_gemm_word *prefetched_quants,
+                 bool prefetch_hit,
                  hls::stream<soc_gemm_word> q0_fifo[SOC_GEMM_HW_N_TILE],
 #if SOC_GEMM_WEIGHT_BITS == 8
                  hls::stream<soc_gemm_word> q1_fifo[SOC_GEMM_HW_N_TILE],
@@ -153,8 +155,16 @@ static void load_shared_quants(
 #if SOC_GEMM_WEIGHT_BITS == 4
     if (SOC_GEMM_HW_GEMV_ONLY || compute_order) {
         uint32_t full_blocks = (m / SOC_GEMM_HW_N_TILE) * SOC_GEMM_HW_N_TILE * nb;
+        uint32_t first_blocks = prefetch_hit ? SOC_GEMM_HW_PREFETCH_ROWS * nb : 0;
+    load_prefetched_quant_blocks:
+        for (uint32_t block = 0; block < first_blocks; ++block) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS PIPELINE II=1
+#endif
+            q0_fifo[block & (SOC_GEMM_HW_N_TILE - 1)].write(prefetched_quants[block]);
+        }
     load_compute_quant_blocks:
-        for (uint32_t block = 0; block < full_blocks; ++block) {
+        for (uint32_t block = first_blocks; block < full_blocks; ++block) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS PIPELINE II=1
 #endif
@@ -224,6 +234,8 @@ load_shared_quant_tiles:
 
 static void load_shared_scales(
                  const uint16_t *w_scales,
+                 const uint16_t *prefetched_scales,
+                 bool prefetch_hit,
                  hls::stream<uint16_t> scale_fifo[SOC_GEMM_HW_N_TILE],
                  uint32_t m,
                  uint32_t nb,
@@ -234,8 +246,16 @@ static void load_shared_scales(
 #if SOC_GEMM_WEIGHT_BITS == 4
     if (SOC_GEMM_HW_GEMV_ONLY || compute_order) {
         uint32_t full_blocks = (m / SOC_GEMM_HW_N_TILE) * SOC_GEMM_HW_N_TILE * nb;
+        uint32_t first_blocks = prefetch_hit ? SOC_GEMM_HW_PREFETCH_ROWS * nb : 0;
+    load_prefetched_scale_blocks:
+        for (uint32_t block = 0; block < first_blocks; ++block) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS PIPELINE II=1
+#endif
+            scale_fifo[block & (SOC_GEMM_HW_N_TILE - 1)].write(prefetched_scales[block]);
+        }
     load_compute_scale_blocks:
-        for (uint32_t block = 0; block < full_blocks; ++block) {
+        for (uint32_t block = first_blocks; block < full_blocks; ++block) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS PIPELINE II=1
 #endif
@@ -635,6 +655,9 @@ write_shared_output_packets:
 static void run_shared_dataflow(
                  const soc_gemm_word *w_quants,
                  const uint16_t *w_scales,
+                 const soc_gemm_word *prefetched_quants,
+                 const uint16_t *prefetched_scales,
+                 bool prefetch_hit,
                  const uint8_t *x_native,
                  float *y,
                  uint32_t m,
@@ -676,12 +699,13 @@ static void run_shared_dataflow(
                           : column_tiles * m;
     uint32_t output_packets = groups * SOC_GEMM_HW_N_TILE;
 
-    load_shared_quants(w_quants, q0_fifo,
+    load_shared_quants(w_quants, prefetched_quants, prefetch_hit, q0_fifo,
 #if SOC_GEMM_WEIGHT_BITS == 8
                        q1_fifo,
 #endif
                        m, nb, n, compute_order);
-    load_shared_scales(w_scales, scale_fifo, m, nb, n, compute_order);
+    load_shared_scales(w_scales, prefetched_scales, prefetch_hit,
+                       scale_fifo, m, nb, n, compute_order);
     compute_shared_groups(q0_fifo,
 #if SOC_GEMM_WEIGHT_BITS == 8
                           q1_fifo,
@@ -707,7 +731,11 @@ void soc_gemm_hw(const soc_gemm_word *w_quants,
                  uint32_t m,
                  uint32_t nb,
                  uint32_t n,
-                 uint32_t &status) {
+                 uint32_t &status,
+                 uint32_t command,
+                 uint64_t quant_identity,
+                 uint64_t scale_identity,
+                 uint32_t &prefetch_result) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS INTERFACE s_axilite port=return bundle=control
 #pragma HLS INTERFACE s_axilite port=w_quants bundle=control offset=0x10
@@ -718,7 +746,28 @@ void soc_gemm_hw(const soc_gemm_word *w_quants,
 #pragma HLS INTERFACE s_axilite port=nb bundle=control offset=0x58
 #pragma HLS INTERFACE s_axilite port=n bundle=control offset=0x60
 #pragma HLS INTERFACE s_axilite port=status bundle=control offset=0x68
+#pragma HLS INTERFACE s_axilite port=command bundle=control offset=0x70
+#pragma HLS INTERFACE s_axilite port=quant_identity bundle=control offset=0x78
+#pragma HLS INTERFACE s_axilite port=scale_identity bundle=control offset=0x88
+#pragma HLS INTERFACE s_axilite port=prefetch_result bundle=control offset=0x98
 #endif
+
+    // These arrays and their tag outlive an ap_start transaction. ap_ctrl_hs
+    // serializes fill and compute, so a fill cannot overwrite a tile in use.
+    static soc_gemm_word tile_quants[SOC_GEMM_HW_PREFETCH_BLOCKS];
+    static uint16_t tile_scales[SOC_GEMM_HW_PREFETCH_BLOCKS];
+    static bool tile_valid = false;
+    static uint64_t tile_quant_identity = 0;
+    static uint64_t tile_scale_identity = 0;
+    static uint32_t tile_nb = 0;
+    static uint32_t tile_layout = 0;
+    static uint32_t tile_m = 0;
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS BIND_STORAGE variable=tile_quants type=ram_1p impl=bram
+#pragma HLS BIND_STORAGE variable=tile_scales type=ram_1p impl=bram
+#endif
+
+    prefetch_result = 0;
 
     const bool fused = (n & SOC_SWIGLU_FLAG) != 0;
     const bool compute_order = (n & SOC_COMPUTE_ORDER_FLAG) != 0;
@@ -745,8 +794,54 @@ void soc_gemm_hw(const soc_gemm_word *w_quants,
         return;
     }
 
+    if (command == SOC_GEMM_HW_PREFETCH_FILL) {
+        if (n != 1 || !compute_order || m < SOC_GEMM_HW_PREFETCH_ROWS ||
+            !quant_identity || !scale_identity) {
+            status = SOC_GEMM_HW_BAD_SHAPE;
+            return;
+        }
+        // Clear the old tag before writing either array. The tag becomes
+        // visible only after both loaders complete.
+        tile_valid = false;
+    prefetch_quant_blocks:
+        for (uint32_t b = 0; b < SOC_GEMM_HW_PREFETCH_ROWS * nb; ++b) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS PIPELINE II=1
+#endif
+            tile_quants[b] = w_quants[b];
+        }
+    prefetch_scale_blocks:
+        for (uint32_t b = 0; b < SOC_GEMM_HW_PREFETCH_ROWS * nb; ++b) {
+#ifndef SOC_GEMM_HW_HOST
+#pragma HLS PIPELINE II=1
+#endif
+            tile_scales[b] = w_scales[b];
+        }
+        tile_quant_identity = quant_identity;
+        tile_scale_identity = scale_identity;
+        tile_nb = nb;
+        tile_layout = compute_order;
+        tile_m = m;
+        tile_valid = true;
+        prefetch_result = 2;
+        return;
+    }
+    if (command != SOC_GEMM_HW_PREFETCH_NORMAL &&
+        command != SOC_GEMM_HW_PREFETCH_USE) {
+        status = SOC_GEMM_HW_BAD_SHAPE;
+        return;
+    }
+    bool prefetch_hit = command == SOC_GEMM_HW_PREFETCH_USE && tile_valid &&
+        tile_quant_identity == quant_identity &&
+        tile_scale_identity == scale_identity && tile_nb == nb &&
+        tile_m == m && tile_layout == (uint32_t)compute_order;
+    // A tile can be consumed once. A miss cannot accidentally use a stale tile.
+    tile_valid = false;
+    prefetch_result = prefetch_hit ? 1 : 0;
+
     // One DATAFLOW network and one flattened dot-product pipeline serve both
     // schedules. For N=1 the contexts are rows; for N>1 they are columns.
-    run_shared_dataflow(w_quants, w_scales, x_native, y,
+    run_shared_dataflow(w_quants, w_scales, tile_quants, tile_scales,
+                        prefetch_hit, x_native, y,
                         m, nb, n, fused, compute_order, status);
 }

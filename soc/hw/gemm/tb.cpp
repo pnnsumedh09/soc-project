@@ -10,6 +10,14 @@
 static uint32_t rng_state = 0x12345678u;
 static int failures = 0;
 
+static void run_hw(const soc_gemm_word *q, const uint16_t *s,
+                   const uint8_t *x, float *y, uint32_t m, uint32_t nb,
+                   uint32_t n, uint32_t &status) {
+    uint32_t result = 0;
+    soc_gemm_hw(q, s, x, y, m, nb, n, status,
+               SOC_GEMM_HW_PREFETCH_NORMAL, 0, 0, result);
+}
+
 // Vitis co-simulation copies the complete depth declared for every m_axi
 // pointer, even when a particular test shape uses fewer elements. Keep these
 // values synchronized with build_hls.tcl so the instrumented C testbench never
@@ -184,7 +192,7 @@ static void run_shape(uint32_t m, uint32_t nb, uint32_t n, bool fused = false, b
         }
     }
     uint32_t status = 0xffffffffu;
-    soc_gemm_hw(w_quants.data(), w_scales.data(), x_native.data(),
+    run_hw(w_quants.data(), w_scales.data(), x_native.data(),
                 output.data() + 1, m, nb, n | (fused ? SOC_SWIGLU_FLAG : 0u) |
                 (compute_order ? SOC_COMPUTE_ORDER_FLAG : 0u), status);
 
@@ -207,6 +215,33 @@ static void run_shape(uint32_t m, uint32_t nb, uint32_t n, bool fused = false, b
             ++failures;
         }
     }
+    if (compute_order && m == 32 && (nb == 32 || nb == 144)) {
+        const uint64_t qid = 0x10000, sid = 0x20000;
+        const uint32_t wire_n = n | (fused ? SOC_SWIGLU_FLAG : 0u) |
+                                 SOC_COMPUTE_ORDER_FLAG;
+        std::vector<float> baseline(output.begin(), output.end());
+        uint32_t result = 0;
+        soc_gemm_hw(w_quants.data(), w_scales.data(), x_native.data(),
+                    output.data() + 1, m, nb, wire_n, status,
+                    SOC_GEMM_HW_PREFETCH_FILL, qid, sid, result);
+        if (status || result != 2 || output != baseline) ++failures;
+        soc_gemm_hw(w_quants.data(), w_scales.data(), x_native.data(),
+                    output.data() + 1, m, nb, wire_n, status,
+                    SOC_GEMM_HW_PREFETCH_USE, qid, sid, result);
+        if (status || result != 1 || output != baseline) ++failures;
+        // A consumed tile must not be reused, and a changed identity must miss.
+        soc_gemm_hw(w_quants.data(), w_scales.data(), x_native.data(),
+                    output.data() + 1, m, nb, wire_n, status,
+                    SOC_GEMM_HW_PREFETCH_USE, qid, sid, result);
+        if (status || result != 0 || output != baseline) ++failures;
+        soc_gemm_hw(w_quants.data(), w_scales.data(), x_native.data(),
+                    output.data() + 1, m, nb, wire_n, status,
+                    SOC_GEMM_HW_PREFETCH_FILL, qid, sid, result);
+        soc_gemm_hw(w_quants.data(), w_scales.data(), x_native.data(),
+                    output.data() + 1, m, nb, wire_n, status,
+                    SOC_GEMM_HW_PREFETCH_USE, qid + 16, sid, result);
+        if (status || result != 0 || output != baseline) ++failures;
+    }
     if (output.front() != canary || output[expected.size()+1] != canary || output.back() != canary) {
         std::fprintf(stderr, "FAIL Q%u_0 output canary M=%u K=%u N=%u\n",
                      weight_type, m, 32 * nb, n);
@@ -223,32 +258,32 @@ static void bad_shapes() {
     std::vector<uint8_t> x(TB_ACTIVATION_DEPTH, 0);
     std::vector<float> y(TB_OUTPUT_DEPTH, 123.0f);
     uint32_t status = 0;
-    soc_gemm_hw(w.data(), s.data(), x.data(), y.data(),
+    run_hw(w.data(), s.data(), x.data(), y.data(),
                 3, 1, SOC_SWIGLU_FLAG | 1u, status);
     if (status != SOC_GEMM_HW_BAD_SHAPE || y[0] != 123.0f) {
         std::fprintf(stderr, "FAIL odd fused row count\n");
         ++failures;
     }
-    soc_gemm_hw(w.data(), s.data(), x.data(), y.data(),
+    run_hw(w.data(), s.data(), x.data(), y.data(),
                 2, 1, SOC_COMPUTE_ORDER_FLAG | 2u, status);
     if (status != SOC_GEMM_HW_BAD_SHAPE || y[0] != 123.0f) {
         std::fprintf(stderr, "FAIL compute-order prefill rejection\n");
         ++failures;
     }
-    soc_gemm_hw(w.data(), s.data(), x.data(), y.data(),
+    run_hw(w.data(), s.data(), x.data(), y.data(),
                 1, 0, 1, status);
     if (status != SOC_GEMM_HW_BAD_SHAPE || y[0] != 123.0f) {
         std::fprintf(stderr, "FAIL bad-shape rejection\n");
         ++failures;
     }
 #if SOC_GEMM_HW_GEMV_ONLY
-    soc_gemm_hw(w.data(), s.data(), x.data(), y.data(),
+    run_hw(w.data(), s.data(), x.data(), y.data(),
                 2, 1, 2, status);
     if (status != SOC_GEMM_HW_BAD_SHAPE || y[0] != 123.0f) {
         std::fprintf(stderr, "FAIL GEMM rejection\n");
         ++failures;
     }
-    soc_gemm_hw(w.data(), s.data(), x.data(), y.data(),
+    run_hw(w.data(), s.data(), x.data(), y.data(),
                 2, 1, 1, status);
     if (status != SOC_GEMM_HW_BAD_SHAPE || y[0] != 123.0f) {
         std::fprintf(stderr, "FAIL row-order rejection\n");

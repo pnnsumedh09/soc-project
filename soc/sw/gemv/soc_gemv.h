@@ -44,6 +44,12 @@ typedef void (*soc_vec_dot_fn)(int n, float *s, size_t bs, const void *x, size_t
 int soc_gemv_enabled(void);
 int soc_gemv_decode_only(void);
 int soc_gemv_columnwise(void);
+int soc_gemv_early_prefetch_enabled(void);
+/* Announce the next decode matrix before its activation is available.
+ * `up` is non-NULL for a fused gate/up pair. Returns 1 if started. */
+int soc_gemv_prefetch_next(const void *weight, const void *up,
+                           size_t stride, int64_t rows, int64_t k);
+void soc_gemv_prefetch_observe(void);
 void soc_engine_lock(void);
 void soc_engine_unlock(void);
 

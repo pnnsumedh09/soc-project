@@ -49,6 +49,9 @@ typedef struct soc_gemv_backend {
      * Returns 0 on success; nonzero makes the caller fall back to the CPU. */
     int  (*run)(const soc_q8r_mat *m, uint64_t q_dev, uint64_t s_dev,
                 const void *x_q8_0, float *y, uint32_t columns);
+    /* Optional activation-free, nonblocking first-tile fill for N=1. */
+    int (*prefetch_start)(const soc_q8r_mat *m, uint64_t q_dev, uint64_t s_dev);
+    int (*prefetch_poll)(void);
 } soc_gemv_backend;
 
 extern const soc_gemv_backend soc_gemv_backend_emul;

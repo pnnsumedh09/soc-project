@@ -31,6 +31,7 @@ typedef struct buffer {
 #ifdef GGML_SOC_ATTENTION
 static volatile uint32_t *attn_regs;
 #endif
+static FILE *prefetch_csv;
 
 enum {
     PROFILE_X_COPY, PROFILE_X_SYNC, PROFILE_Y_PREPARE,
@@ -248,6 +249,19 @@ static int ensure_work_buffers(size_t xb, size_t yb) {
 static void shutdown_backend(void) {
     soc_trace_log("XRT_SHUTDOWN", "ready=%d poisoned=%d used_bytes=%zu", g.ready, g.hal.poisoned, g.used);
     if (g.hal.poisoned) quarantine();
+    if (g.hal.prefetch_pending && soc_gemv_hal_prefetch_finish(&g.hal, g.timeout))
+        quarantine();
+    if (g.hal.prefetch_count) {
+        soc_trace_printf("soc_gemv prefetch: fills=%llu hits=%llu misses=%llu "
+                         "fill_ms=%.3f ready_lead_ms=%.3f\n",
+                         (unsigned long long)g.hal.prefetch_count,
+                         (unsigned long long)g.hal.prefetch_hits,
+                         (unsigned long long)g.hal.prefetch_misses,
+                         g.hal.prefetch_duration_ns * 1e-6,
+                         g.hal.prefetch_lead_ns * 1e-6);
+        marker('0');
+    }
+    if (prefetch_csv) { fclose(prefetch_csv); prefetch_csv = NULL; }
     print_profile();
     g.ready = 0;
 #ifdef GGML_SOC_ATTENTION
@@ -275,6 +289,12 @@ static int init_backend(void) {
 #endif
     if (g.ready) return 0;
     g.profile = strcmp(setting("SOC_GEMV_PROFILE", "0"), "0") != 0;
+    const char *prefetch_path = getenv("SOC_GEMV_PREFETCH_PROFILE_PATH");
+    if (prefetch_path && *prefetch_path) {
+        prefetch_csv = fopen(prefetch_path, "w");
+        if (!prefetch_csv) return fail(errno);
+        fputs("rows,nb,fused,hit,fill_ns,ready_lead_ns\n", prefetch_csv);
+    }
     uint64_t timeout;
     const char *lock_path = setting("SOC_GEMV_LOCK_FILE", "/run/soc-gemv-a0000000.lock");
     const char *library = setting("SOC_GEMV_XRT_LIBRARY", "libxrt_core.so");
@@ -355,7 +375,8 @@ static int init_backend(void) {
     if (!(ctrl & SOC_GEMV_IDLE) || (ctrl & (SOC_GEMV_START | SOC_GEMV_AUTO_RESTART))) {
         errno = EBUSY; goto bad;
     }
-    g.hal = (soc_gemv_hal){{NULL, read32, write32, now_ns, barrier, barrier}, 0};
+    g.hal = (soc_gemv_hal){0};
+    g.hal.io = (soc_gemv_io){NULL, read32, write32, now_ns, barrier, barrier};
     stage = "clear_dma_marker";
     if (marker('0')) goto bad;
     g.ready = 1;
@@ -378,6 +399,10 @@ static int alloc_backend(size_t bytes, void **cpu, uint64_t *device, void **hand
 }
 static void free_backend(void *handle) {
     if (g.hal.poisoned) quarantine();
+    if (g.hal.prefetch_pending) {
+        if (soc_gemv_hal_prefetch_finish(&g.hal, g.timeout)) quarantine();
+        if (marker('0')) quarantine();
+    }
     if (g.ready && handle) release(handle);
 }
 static int sync_to_device_backend(void *handle, size_t bytes) {
@@ -385,6 +410,23 @@ static int sync_to_device_backend(void *handle, size_t bytes) {
     buffer *b = (buffer *)handle;
     if (bytes > b->bytes) return fail(EINVAL);
     return synchronize(b, XCL_BO_SYNC_BO_TO_DEVICE, bytes);
+}
+static int prefetch_start_backend(const soc_q8r_mat *m, uint64_t q, uint64_t s) {
+    if (!g.ready || !m || m->group_rows != 16 || m->rows < 16 ||
+        m->nb == 0 || m->nb > SOC_GEMV_MAX_NB) return fail(EINVAL);
+    if (g.hal.prefetch_pending) return fail(EBUSY);
+    if (marker('1')) return -1;
+    if (soc_gemv_hal_prefetch_start(&g.hal, q, s, m->rows, m->nb, 1)) {
+        marker('0');
+        return -1;
+    }
+    return 0;
+}
+static int prefetch_poll_backend(void) {
+    if (!g.ready) return fail(ENODEV);
+    int rc = soc_gemv_hal_prefetch_poll(&g.hal);
+    if (rc < 0 && g.hal.poisoned) quarantine();
+    return rc;
 }
 static int run_job(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, float *y,
                    uint32_t columns) {
@@ -439,6 +481,12 @@ static int run_job(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x, 
     tick = profile_start();
     soc_decode_profile_mark(SOC_DP_HAL_BEGIN);
     int rc = soc_gemv_hal_run(&g.hal, &job, g.timeout, &status);
+    if (prefetch_csv) {
+        fprintf(prefetch_csv, "%u,%u,%d,%u,%llu,%llu\n", m->rows, m->nb, fused,
+                g.hal.last_prefetch_hit,
+                (unsigned long long)(g.hal.last_prefetch_hit ? g.hal.last_prefetch_duration_ns : 0),
+                (unsigned long long)g.hal.last_prefetch_lead_ns);
+    }
     int saved = errno;
     soc_trace_log("HAL_RETURN", "rc=%d errno=%d kernel_status=%u poisoned=%d", rc, rc ? saved : 0, status, g.hal.poisoned);
     profile_end(PROFILE_HAL, tick);
@@ -485,7 +533,8 @@ static int run_backend(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void 
 }
 const soc_gemv_backend soc_gemv_backend_fpga = {
     "fpga", init_backend, shutdown_backend, alloc_backend, free_backend,
-    sync_to_device_backend, run_backend
+    sync_to_device_backend, run_backend, prefetch_start_backend,
+    prefetch_poll_backend
 };
 
 #ifdef GGML_SOC_ATTENTION

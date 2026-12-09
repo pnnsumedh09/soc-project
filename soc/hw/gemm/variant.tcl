@@ -12,6 +12,11 @@ if {$gemv_only ni {0 1} || ($gemv_only eq "1" && ($bits != 4 || $lanes != 16))} 
     error "GEMV-only hardware requires Q4_0 and 16 lanes"
 }
 if {$gemv_only eq "1"} { append tag "_gemvonly" }
+set early_prefetch [setting SOC_GEMM_HW_EARLY_PREFETCH 0]
+if {$early_prefetch ni {0 1} || ($early_prefetch eq "1" && $gemv_only ne "1")} {
+    error "Early prefetch requires GEMV-only Q4 hardware"
+}
+if {$early_prefetch eq "1"} { append tag "_pf16" }
 set q4_checker [file join [file dirname [file normalize [info script]]] check_q4.py]
 proc check_q4 {reports mhz} {
     if {$::gemv_only eq "1"} {

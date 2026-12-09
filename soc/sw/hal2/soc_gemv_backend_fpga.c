@@ -155,7 +155,8 @@ static int fpga_init(void) {
     g.mapping = mmap(NULL, g.bytes, PROT_READ | PROT_WRITE, MAP_SHARED, g.dma_fd, 0);
     if (g.mapping == MAP_FAILED) { g.mapping = NULL; goto bad; }
     if (soc_gemv_arena_init(&g.arena, g.mapping, phys, g.bytes)) goto bad;
-    g.hal = (soc_gemv_hal){{NULL, read32, write32, now_ns, barrier, barrier}, 0};
+    g.hal = (soc_gemv_hal){0};
+    g.hal.io = (soc_gemv_io){NULL, read32, write32, now_ns, barrier, barrier};
     g.timeout = timeout * 1000000ull;
     if (marker('0')) goto bad;
     g.ready = 1;
@@ -238,5 +239,5 @@ static int fpga_run(const soc_q8r_mat *m, uint64_t q, uint64_t s, const void *x,
 }
 const soc_gemv_backend soc_gemv_backend_fpga = {
     "fpga", fpga_init, fpga_shutdown, fpga_alloc, fpga_free,
-    fpga_sync_to_device, fpga_run
+    fpga_sync_to_device, fpga_run, NULL, NULL
 };

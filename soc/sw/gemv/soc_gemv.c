@@ -59,6 +59,7 @@ static pthread_once_t  g_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int g_enabled, g_verify, g_print_stats, g_strict, g_fused, g_decode_only, g_columnwise;
+static int g_early_prefetch, g_prefetch_inflight;
 static const soc_gemv_backend *g_be;
 static soc_gemv_stats g_st;
 
@@ -94,6 +95,7 @@ static void init_once(void)
     g_enabled     = env_flag("SOC_GEMV", 1);
     g_decode_only = env_flag("SOC_GEMV_DECODE_ONLY", 0);
     g_columnwise  = env_flag("SOC_GEMV_COLUMNWISE", 0);
+    g_early_prefetch = env_flag("SOC_GEMV_EARLY_PREFETCH", 0);
     g_fused       = env_flag("SOC_SWIGLU", 0);
     g_verify      = env_flag("SOC_GEMV_VERIFY", 0);
     g_print_stats = env_flag("SOC_GEMV_STATS", 1);
@@ -166,6 +168,12 @@ int soc_gemv_columnwise(void)
 {
     pthread_once(&g_once, init_once);
     return g_columnwise;
+}
+
+int soc_gemv_early_prefetch_enabled(void)
+{
+    pthread_once(&g_once, init_once);
+    return g_enabled && g_early_prefetch && g_be && g_be->prefetch_start;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -336,6 +344,37 @@ static slot_t *lookup(const void *w, const void *up, size_t stride, uint32_t row
     return NULL;
 }
 
+int soc_gemv_prefetch_next(const void *w, const void *up, size_t stride,
+                           int64_t rows, int64_t k)
+{
+    if (!soc_gemv_early_prefetch_enabled() || !w || rows < 16 ||
+        rows > 151936 || k <= 0 || k % SOC_QK ||
+        k / SOC_QK > 152 ||
+        stride < (size_t)(k / SOC_QK) * SOC_WEIGHT_BLOCK_BYTES) return 0;
+    pthread_mutex_lock(&g_lock);
+    int started = 0;
+    if (!g_prefetch_inflight) {
+        slot_t *s = lookup(w, up, stride, (uint32_t)rows,
+                           (uint32_t)(k / SOC_QK), 1);
+        if (s && s->state == SLOT_READY && s->mat.group_rows == 16 &&
+            g_be->prefetch_start(&s->mat, s->q_dev, s->s_dev) == 0) {
+            g_prefetch_inflight = 1;
+            started = 1;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return started;
+}
+
+void soc_gemv_prefetch_observe(void)
+{
+    if (!soc_gemv_early_prefetch_enabled()) return;
+    pthread_mutex_lock(&g_lock);
+    if (g_prefetch_inflight && g_be->prefetch_poll)
+        (void)g_be->prefetch_poll();
+    pthread_mutex_unlock(&g_lock);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Verification (caller holds g_lock)                                         */
 /* ------------------------------------------------------------------------- */
@@ -457,6 +496,7 @@ void soc_gemm_q8_0(const void *w, size_t w_row_stride, int64_t rows64, int64_t k
         uint64_t t0 = now_ns();
         errno = 0;
         rc = g_be->run(&s->mat, s->q_dev, s->s_dev, x, y, columns);
+        g_prefetch_inflight = 0;
         int backend_errno = errno;
         uint64_t dt = now_ns() - t0;
         if (rc == 0) {
@@ -556,6 +596,7 @@ int soc_try_swiglu(const void *gate, const void *up, size_t stride, int64_t rows
     int ok = result && s && s->state == SLOT_READY &&
              g_be->run(&s->mat, s->q_dev, s->s_dev, x, result,
                        (uint32_t)columns | SOC_SWIGLU_FLAG) == 0;
+    if (result && s && s->state == SLOT_READY) g_prefetch_inflight = 0;
     uint64_t elapsed = now_ns() - start;
     if (ok) soc_trace_log("SWIGLU_HW_DONE", "backend=%s physical_rows=%lld output_rows=%lld elapsed_ns=%llu",
                           g_be->name, (long long)(2*rows), (long long)rows,

@@ -38,12 +38,16 @@ enum {
     SOC_GEMM_HW_N_TILE = SOC_GEMM_LANES,
     SOC_GEMM_HW_X_COLUMNS = SOC_GEMM_HW_GEMV_ONLY ? 1 : SOC_GEMM_HW_N_TILE,
     SOC_GEMM_HW_PREFETCH_ROWS = 16,
+    SOC_GEMM_HW_PREFETCH_BLOCKS = SOC_GEMM_HW_PREFETCH_ROWS * 152,
     // Provisional until the benchmark shape logger gives the real maximum N.
     SOC_GEMM_HW_MAX_N = 4096,
     SOC_GEMM_HW_OK = 0,
     SOC_GEMM_HW_BAD_SHAPE = 1,
     SOC_GEMM_HW_BAD_X_SCALE = 2,
     SOC_GEMM_HW_BAD_W_SCALE = 3,
+    SOC_GEMM_HW_PREFETCH_NORMAL = 0,
+    SOC_GEMM_HW_PREFETCH_FILL = 1,
+    SOC_GEMM_HW_PREFETCH_USE = 2,
 };
 
 // W is M x K in repacked Q4_0 or Q8_0 form. K = 32 * nb.
@@ -58,6 +62,10 @@ void soc_gemm_hw(const soc_gemm_word *w_quants,
                  uint32_t m,
                  uint32_t nb,
                  uint32_t n,
-                 uint32_t &status);
+                 uint32_t &status,
+                 uint32_t command,
+                 uint64_t quant_identity,
+                 uint64_t scale_identity,
+                 uint32_t &prefetch_result);
 
 #endif

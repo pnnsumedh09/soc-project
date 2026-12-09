@@ -3274,6 +3274,57 @@ static int ggml_cpu_try_fuse_ops(
     return 0;
 }
 
+#if defined(GGML_SOC_GEMV) && SOC_GEMM_WEIGHT_BITS == 4
+// Announce only the next eligible decode matrix. The weight cache provides
+// stable DMA addresses; activation preparation and graph execution continue.
+static void ggml_soc_prefetch_future(const struct ggml_cgraph * graph,
+                                     int after,
+                                     const struct ggml_compute_params * params,
+                                     const struct ggml_cplan * plan) {
+    if (params->ith != 0 || params->nth != 1 || plan->use_ref ||
+        !soc_gemv_early_prefetch_enabled()) return;
+    soc_gemv_prefetch_observe();
+    for (int j = after + 1; j < graph->n_nodes; ++j) {
+        struct ggml_tensor * node = graph->nodes[j];
+        if (node->op != GGML_OP_MUL_MAT || node->src[1]->ne[1] != 1 ||
+            ggml_soc_gemv_rejection(params, node->src[0], node->src[1], node))
+            continue;
+        const struct ggml_tensor * w = node->src[0];
+        const struct ggml_tensor * up = NULL;
+        int64_t rows = w->ne[1];
+        if (soc_swiglu_enabled() && j + 2 < graph->n_nodes) {
+            const enum ggml_op ops[] = {GGML_OP_MUL_MAT, GGML_OP_MUL_MAT, GGML_OP_GLU};
+            const int out_idx = j + 2;
+            if (ggml_can_fuse_subgraph(graph, j, 3, ops, &out_idx, 1)) {
+                struct ggml_tensor * other = graph->nodes[j + 1];
+                struct ggml_tensor * glu = graph->nodes[out_idx];
+                const struct ggml_tensor * gate = glu->src[0];
+                const struct ggml_tensor * rise = glu->src[1];
+                if (ggml_get_glu_op(glu) == GGML_GLU_OP_SWIGLU &&
+                    !ggml_get_op_params_i32(glu, 1) &&
+                    ((gate == node && rise == other) ||
+                     (gate == other && rise == node)) &&
+                    rise->src[1] == gate->src[1] &&
+                    ggml_are_same_shape(gate->src[0], rise->src[0]) &&
+                    ggml_is_contiguous(gate->src[0]) &&
+                    ggml_is_contiguous(rise->src[0]) &&
+                    ggml_is_contiguous(gate->src[1]) &&
+                    ggml_is_contiguous(glu) && glu->type == GGML_TYPE_F32 &&
+                    !ggml_soc_gemv_rejection(params, rise->src[0], rise->src[1], rise) &&
+                    gate->src[1] == rise->src[1]) {
+                    w = gate->src[0];
+                    up = rise->src[0];
+                    rows *= 2;
+                }
+            }
+        }
+        (void)soc_gemv_prefetch_next(w->data, up ? up->data : NULL,
+                                      w->nb[1], rows, w->ne[0]);
+        break;
+    }
+}
+#endif
+
 static thread_ret_t ggml_graph_compute_thread(void * data) {
     struct ggml_compute_state * state = (struct ggml_compute_state *) data;
     struct ggml_threadpool    * tp    = state->threadpool;
@@ -3304,6 +3355,10 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
 
     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
+
+#if defined(GGML_SOC_GEMV) && SOC_GEMM_WEIGHT_BITS == 4
+        if (node_n == 0) ggml_soc_prefetch_future(cgraph, -1, &params, cplan);
+#endif
 
         if (ggml_op_is_empty(node->op)) {
             // skip NOPs
@@ -3373,6 +3428,9 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
                                      node_n - soc_profile_node,
                                      soc_layer_profile_now_ns() - soc_profile_start);
         }
+#endif
+#if defined(GGML_SOC_GEMV) && SOC_GEMM_WEIGHT_BITS == 4
+        ggml_soc_prefetch_future(cgraph, node_n, &params, cplan);
 #endif
     }
 
