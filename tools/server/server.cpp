@@ -129,6 +129,12 @@ static bool server_prepare_params(common_params & params, server_role_type role_
             params.n_parallel = 4;
             params.kv_unified = true;
         }
+
+        if (params.n_ctx == 0 && params.kv_unified_per_slot == 0 &&
+            (uint32_t) params.fit_params_min_ctx != UINT32_MAX) {
+            params.n_ctx = 4096;
+            SRV_INF("using 4096 context tokens by default\n");
+        }
     }
 
     // size the KV pool from --kv-unified-per-slot, unless the user pinned it with -c
