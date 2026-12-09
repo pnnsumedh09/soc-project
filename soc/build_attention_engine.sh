@@ -43,6 +43,7 @@ PY
 fi
 cd "$BUILD/source"
 export SOC_GEMM_WEIGHT_BITS=4 SOC_GEMM_HW_MHZ=250 SOC_GEMM_LANES=16
+export SOC_GEMM_HW_GEMV_ONLY=1
 export SOC_GEMM_HW_BURST=64 SOC_GEMM_HW_OUTSTANDING=8 SOC_GEMM_HW_PART=xczu3eg-sbva484-1-i
 export SOC_GEMM_BOARD_PART=avnet.com:ultra96v2:part0:1.2
 export SOC_GEMM_BOARD_REPO="${SOC_GEMM_BOARD_REPO:-/misc/scratch/$USER/project/XilinxBoardStore/boards/Avnet}"
@@ -78,14 +79,14 @@ SOC_ATTENTION=1 SOC_GEMM_BUILD_STAGE=bitstream vivado -mode batch -source soc/hw
  "$CMAKE" --build "$BUILD/arm" --target llama-cli llama-server test-attention-board -j"${SOC_BUILD_JOBS:-8}"
 ) 2>&1 | tee "$BUILD/software.log"
 PKG=$(mktemp -d "$BUILD/package.XXXXXX")
-STEM=gemm_q4_f250_b64_o8_l16_sg_co16_bw_attn1
+STEM=gemm_q4_f250_b64_o8_l16_sg_co16_bw_gemvonly_attn1
 cp soc/hw/out/"$STEM".{bit,hwh} "$PKG/"
 cp "$BUILD/arm/bin/llama-cli" "$PKG/llama-cli-attention"
 cp "$BUILD/arm/bin/llama-server" "$PKG/llama-server-attention"
 cp "$BUILD/arm/bin/test-attention-board" "$PKG/"
-cp soc/tools/run_attention_engine.py soc/tools/run_attention_benchmark.sh soc/tools/run_attn_passes.py "$PKG/"
+cp soc/tools/run_lfm2_columnwise.sh soc/tools/run_lfm25_12b.sh "$PKG/"
 cp "$BUILD/BUILD_CHECKOUT_"* "$PKG/"
-cp soc/hw/vivado/gemm_q4_f250_b64_o8_l16_sg_co16_bw_attn1/{timing_summary,utilization}.rpt "$PKG/"
+cp soc/hw/vivado/gemm_q4_f250_b64_o8_l16_sg_co16_bw_gemvonly_attn1/{timing_summary,utilization}.rpt "$PKG/"
 cp "$BUILD/attention-check.log" "$PKG/"
 (cd "$PKG"; sha256sum * > SHA256SUMS)
 tar -czf "$PKG.tar.gz" -C "$PKG" .

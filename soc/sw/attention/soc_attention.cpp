@@ -93,12 +93,12 @@ int soc_attention_try(ggml_tensor *dst) {
     float scale,bias,cap;memcpy(&scale,dst->op_params,4);memcpy(&bias,(char *)dst->op_params+4,4);memcpy(&cap,(char *)dst->op_params+8,4);
     const int64_t ncols=rows?rows->ne[0]:k->ne[1];
     bool supported=q->type==GGML_TYPE_F32 && k->type==GGML_TYPE_F16 && v->type==GGML_TYPE_F16 &&
-        q->ne[0]==64 && q->ne[1]==1 && q->ne[2]==16 && q->ne[3]==1 && q->nb[0]==4 &&
+        q->ne[0]==64 && q->ne[1]==1 && q->ne[2]==32 && q->ne[3]==1 && q->nb[0]==4 &&
         k->ne[0]==64 && k->ne[2]==8 && k->ne[3]==1 && k->ne[1]>0 && k->ne[1]<=4096 &&
         v->ne[0]==64 && v->ne[1]==k->ne[1] && v->ne[2]==8 && v->ne[3]==1 &&
         k->nb[0]==2 && k->nb[1]==row_bytes && k->nb[2]==128 &&
         v->nb[0]==2 && v->nb[1]==row_bytes && v->nb[2]==128 &&
-        dst->type==GGML_TYPE_F32 && ggml_is_contiguous(dst) && ggml_nelements(dst)==1024 &&
+        dst->type==GGML_TYPE_F32 && ggml_is_contiguous(dst) && ggml_nelements(dst)==2048 &&
         !dst->src[4] && bias==0 && cap==0 && std::isfinite(scale) && ncols>=0 && ncols<=4096 &&
         (!mask || (mask->type==GGML_TYPE_F16 && mask->nb[0]==2 && mask->ne[0]>=ncols && mask->ne[2]==1 && mask->ne[3]==1)) &&
         (!rows || (rows->type==GGML_TYPE_I32 && rows->nb[0]==4 && rows->ne[1]==1 && rows->ne[2]==1 && rows->ne[3]==1));
@@ -109,12 +109,12 @@ int soc_attention_try(ggml_tensor *dst) {
     // Same process lock as GEMV, including BO allocation and synchronization.
     soc_engine_lock();
     std::lock_guard<std::mutex> lock(mirror_mutex);
-    ensure(query_dma,4096);ensure(columns_dma,4096*8);ensure(output_dma,4096);
+    ensure(query_dma,8192);ensure(columns_dma,4096*8);ensure(output_dma,8192);
     // Acquire both before taking references: vector allocation can move entries.
     get_mirror(k->data,k->ne[1]);get_mirror(v->data,v->ne[1]);
     mirror &km=get_mirror(k->data,k->ne[1]),&vm=get_mirror(v->data,v->ne[1]);
     sync_mirror(km,k->ne[1]);sync_mirror(vm,v->ne[1]);
-    for(int h=0;h<16;++h) memcpy((float *)query_dma.cpu+64*h,(const char *)q->data+h*q->nb[2],256);
+    for(int h=0;h<32;++h) memcpy((float *)query_dma.cpu+64*h,(const char *)q->data+h*q->nb[2],256);
     auto *desc=(uint64_t *)columns_dma.cpu;
     for(int64_t c=0;c<ncols;++c) {
         int32_t row=rows?((int32_t *)rows->data)[c]:int32_t(c);
@@ -122,15 +122,15 @@ int soc_attention_try(ggml_tensor *dst) {
         if(row>=k->ne[1] || (!std::isfinite(m) && m!=-INFINITY)) fatal("attention row or mask invalid");
         desc[c]=uint64_t(attn_bits(m))<<32 | uint32_t(row);
     }
-    if(soc_attention_dma_sync(query_dma.handle,0,4096,0) ||
+    if(soc_attention_dma_sync(query_dma.handle,0,8192,0) ||
        (ncols && soc_attention_dma_sync(columns_dma.handle,0,ncols*8,0)) ||
-       soc_attention_dma_sync(output_dma.handle,0,4096,0)) fatal("attention input sync");
+       soc_attention_dma_sync(output_dma.handle,0,8192,0)) fatal("attention input sync");
     uint64_t before=ns();copies_ns+=before-begin;
     uint64_t ptrs[]={km.data.address,vm.data.address,query_dma.address,columns_dma.address,output_dma.address};
     if(soc_attention_submit(ptrs,unsigned(ncols),unsigned(k->ne[1]),scale)) fatal("attention submit");
     device_ns+=ns()-before;
-    if(soc_attention_dma_sync(output_dma.handle,0,4096,1)) fatal("attention output sync");
-    memcpy(dst->data,output_dma.cpu,4096);
+    if(soc_attention_dma_sync(output_dma.handle,0,8192,1)) fatal("attention output sync");
+    memcpy(dst->data,output_dma.cpu,8192);
     soc_engine_unlock();
     soc_layer_profile_mark_fpga();++calls;total_ns+=ns()-begin;
     return 1;

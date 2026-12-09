@@ -58,7 +58,7 @@ set_directive_interface -mode m_axi -offset slave -bundle weights -depth 9728 \
     -max_read_burst_length $burst -num_read_outstanding $outstanding \
     -max_write_burst_length 2 -num_write_outstanding 1 \
     -max_widen_bitwidth 128 soc_gemm_hw w_quants
-set_directive_interface -mode m_axi -offset slave -bundle scales -depth 4864 \
+set_directive_interface -mode m_axi -offset slave -bundle scales -depth 9728 \
     -max_read_burst_length $burst -num_read_outstanding $outstanding \
     -max_write_burst_length 2 -num_write_outstanding 1 \
     -max_widen_bitwidth 128 soc_gemm_hw w_scales

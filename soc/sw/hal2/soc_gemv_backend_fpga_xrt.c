@@ -533,7 +533,7 @@ int soc_attention_submit(const uint64_t ptrs[5],unsigned cols,unsigned rows,floa
         if(now_ns(NULL)-start>g.timeout) {g.hal.poisoned=1;quarantine();}
     }
     if(marker('0')) {g.hal.poisoned=1;quarantine();}
-    if(!(attn_read(0x74)&1) || !(attn_read(0x7c)&1) || attn_read(0x78)!=0x41545431u || attn_read(0x70)!=0) return fail(EPROTO);
+    if(!(attn_read(0x74)&1) || !(attn_read(0x7c)&1) || attn_read(0x78)!=0x41545432u || attn_read(0x70)!=0) return fail(EPROTO);
     return 0;
 }
 #endif

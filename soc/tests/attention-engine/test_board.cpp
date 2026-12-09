@@ -17,7 +17,7 @@ int main(){
     auto backend=ggml_backend_cpu_init();ggml_backend_cpu_set_n_threads(backend,1);
     for(int length:{31,256,513})for(int mapped:{0,1}){
         auto ctx=ggml_init({2*1024*1024,nullptr,true});
-        auto q=ggml_new_tensor_4d(ctx,GGML_TYPE_F32,64,1,16,1);
+        auto q=ggml_new_tensor_4d(ctx,GGML_TYPE_F32,64,1,32,1);
         auto ks=ggml_new_tensor_3d(ctx,GGML_TYPE_F16,64,8,length);
         auto vs=ggml_new_tensor_3d(ctx,GGML_TYPE_F16,64,8,length);
         auto k=ggml_permute(ctx,ks,0,2,1,3),v=ggml_permute(ctx,vs,0,2,1,3);

@@ -510,7 +510,7 @@ int soc_try_swiglu(const void *gate, const void *up, size_t stride, int64_t rows
                    int64_t k, int64_t columns, const void *x, float *y)
 {
     if (!soc_swiglu_enabled() || !gate || !up || !x || !y || rows < 1 || rows > 151936/2 ||
-        k < 1 || k % SOC_QK || k/SOC_QK > 152 || columns < 1 || columns > SOC_GEMM_MAX_COLUMNS ||
+        k < 1 || k % SOC_QK || k/SOC_QK > SOC_GEMM_MAX_NB || columns < 1 || columns > SOC_GEMM_MAX_COLUMNS ||
         stride < (size_t)(k/SOC_QK)*SOC_WEIGHT_BLOCK_BYTES) return 0;
 
     if (g_columnwise && columns > 1) {

@@ -33,7 +33,7 @@ typedef ap_uint<128> soc_gemm_word;
 #endif
 
 enum {
-    SOC_GEMM_HW_MAX_NB = 152,
+    SOC_GEMM_HW_MAX_NB = 256,
     SOC_GEMM_HW_MAX_M = 151936,
     SOC_GEMM_HW_N_TILE = SOC_GEMM_LANES,
     SOC_GEMM_HW_X_COLUMNS = SOC_GEMM_HW_GEMV_ONLY ? 1 : SOC_GEMM_HW_N_TILE,

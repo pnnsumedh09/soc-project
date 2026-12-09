@@ -48,6 +48,7 @@ void soc_engine_lock(void);
 void soc_engine_unlock(void);
 
 #define SOC_GEMM_MAX_COLUMNS 4096
+#define SOC_GEMM_MAX_NB 256
 /* Mirrors SOC_GEMM_HW_N_TILE in the current shared GEMM kernel. */
 #define SOC_GEMM_COLUMN_TILE 8
 

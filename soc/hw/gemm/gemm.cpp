@@ -645,9 +645,8 @@ static void run_shared_dataflow(
 #pragma HLS INLINE off
 #pragma HLS DATAFLOW
 #endif
-    // One physical FIFO set feeds both schedules. Depth 152 holds one
-    // maximum-width row per lane; as compute consumes the current row, the
-    // producer refills the released entries with the following row.
+    // The FIFO holds part of a 256-block row. The producer refills it as
+    // compute drains blocks, so no entire-row buffer is needed here.
     hls::stream<soc_gemm_word> q0_fifo[SOC_GEMM_HW_N_TILE];
 #if SOC_GEMM_WEIGHT_BITS == 8
     hls::stream<soc_gemm_word> q1_fifo[SOC_GEMM_HW_N_TILE];

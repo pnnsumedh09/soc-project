@@ -35,10 +35,10 @@ static ggml_tensor tensor(ggml_type type,void *data,int d0,int d1,int d2,int d3)
 }
 int main(){
     setenv("SOC_ATTN_FPGA","1",1);
-    float q[1024]={},out[1024]={};std::vector<uint16_t> k(8*512),v(8*512,attn_round_half(0.25f)),mask(8,0);
-    auto Q=tensor(GGML_TYPE_F32,q,64,1,16,1),K=tensor(GGML_TYPE_F16,k.data(),64,8,8,1),V=tensor(GGML_TYPE_F16,v.data(),64,8,8,1);
+    float q[SOC_ATTN_OUTPUT_ELEMENTS]={},out[SOC_ATTN_OUTPUT_ELEMENTS]={};std::vector<uint16_t> k(8*512),v(8*512,attn_round_half(0.25f)),mask(8,0);
+    auto Q=tensor(GGML_TYPE_F32,q,64,1,SOC_ATTN_Q_HEADS,1),K=tensor(GGML_TYPE_F16,k.data(),64,8,8,1),V=tensor(GGML_TYPE_F16,v.data(),64,8,8,1);
     K.nb[1]=V.nb[1]=1024;K.nb[2]=V.nb[2]=128;
-    auto M=tensor(GGML_TYPE_F16,mask.data(),8,1,1,1),Y=tensor(GGML_TYPE_F32,out,64,16,1,1);
+    auto M=tensor(GGML_TYPE_F16,mask.data(),8,1,1,1),Y=tensor(GGML_TYPE_F32,out,64,SOC_ATTN_Q_HEADS,1,1);
     Y.src[0]=&Q;Y.src[1]=&K;Y.src[2]=&V;Y.src[3]=&M;float scale=.125;memcpy(Y.op_params,&scale,4);
     assert(soc_attention_try(&Y));for(float x:out)assert(x==.25f);
     auto initial=bytes_uploaded;assert(soc_attention_try(&Y));auto clean=bytes_uploaded-initial;

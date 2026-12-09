@@ -286,9 +286,12 @@ int main() {
     run_shape(17, 144, 1, false, true);
     run_shape(32, 144, 1, false, true);
     run_shape(33, 144, 1, false, true);
+    run_shape(16, 256, 1, false, true);
+    run_shape(33, 256, 1, false, true);
     run_shape(34, 32, 1, true, true);
     run_shape(16, 32, 1, true, true);
     run_shape(18, 32, 1, true, true);
+    run_shape(34, 256, 1, true, true);
     run_shape(32, 32, 1, true, true);
     run_shape(32, 144, 1, true, true);
 #ifdef SOC_GEMM_HW_HOST
