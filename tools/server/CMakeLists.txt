@@ -54,6 +54,10 @@ add_library(${TARGET}
 )
 set_target_properties(${TARGET} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
+if (GGML_SOC_BOARD_DEFAULTS)
+    target_compile_definitions(${TARGET} PRIVATE GGML_SOC_BOARD_DEFAULTS)
+endif()
+
 target_include_directories(${TARGET} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(${TARGET} PRIVATE ../mtmd ${PROJECT_SOURCE_DIR})
 target_link_libraries(${TARGET} PUBLIC server-context llama-ui cpp-httplib ${CMAKE_THREAD_LIBS_INIT})

@@ -15,6 +15,8 @@
 
 #include <atomic>
 #include <clocale>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <signal.h>
 #include <thread> // for std::thread::hardware_concurrency
@@ -779,6 +781,31 @@ static int server_run(common_params & params, int argc, char ** argv, server_rol
 }
 
 int llama_server(int argc, char ** argv) {
+#ifdef GGML_SOC_BOARD_DEFAULTS
+    const char * const defaults[][2] = {
+        { "SOC_GEMV", "1" },
+        { "SOC_GEMV_BACKEND", "fpga" },
+        { "SOC_GEMV_STRICT", "1" },
+        { "SOC_GEMV_DECODE_ONLY", "1" },
+        { "SOC_GEMV_COLUMNWISE", "1" },
+        { "SOC_SWIGLU", "1" },
+        { "SOC_GEMV_OUTPUT_CACHEABLE", "1" },
+        { "SOC_ATTN_FPGA", "1" },
+        { "SOC_ATTN_NEON_KQ", "1" },
+        { "SOC_ATTN_NEON_VALUE", "0" },
+        { "SOC_ATTN_REGISTER_VALUE", "1" },
+        { "SOC_ATTN_REGISTER_KQ", "1" },
+        { "SOC_ATTN_STAGE_KV", "1" },
+        { "SOC_ATTN_PAIR_VALUE", "1" },
+        { "SOC_ATTN_VECTOR_EXP", "0" },
+    };
+    for (const auto & entry : defaults) {
+        if (setenv(entry[0], entry[1], 0) != 0) {
+            perror(entry[0]);
+            return 1;
+        }
+    }
+#endif
     server_role role;
 
     std::setlocale(LC_NUMERIC, "C");
@@ -790,6 +817,14 @@ int llama_server(int argc, char ** argv) {
 
     // own arguments required by this example
     common_params params;
+
+#ifdef GGML_SOC_BOARD_DEFAULTS
+    params.n_batch = 512;
+    params.n_ubatch = 8;
+    params.cpuparams.n_threads = 1;
+    params.cpuparams_batch.n_threads = 1;
+    params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+#endif
 
     common_init();
 
