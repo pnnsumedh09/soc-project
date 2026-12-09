@@ -527,7 +527,7 @@ swiglu_packets:
 #pragma HLS PIPELINE II=1
 #endif
         shared_output_packet p = input.read();
-        float gate = decode ? history[0] : history[SOC_GEMM_HW_N_TILE - 1];
+        float gate = (SOC_GEMM_HW_GEMV_ONLY || decode) ? history[0] : history[SOC_GEMM_HW_N_TILE - 1];
         for (int j = SOC_GEMM_HW_N_TILE - 1; j > 0; --j) {
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS UNROLL
@@ -610,6 +610,11 @@ static void write_shared_outputs(
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS INLINE off
 #endif
+#if SOC_GEMM_HW_GEMV_ONLY
+    (void)packets;
+    (void)decode;
+    write_decode_outputs(output_fifo, y, m, fused);
+#else
     if (decode) {
         write_decode_outputs(output_fifo, y, m, fused);
         return;
@@ -624,6 +629,7 @@ write_shared_output_packets:
             y[output.index] = output.value;
         }
     }
+#endif
 }
 
 static void run_shared_dataflow(
