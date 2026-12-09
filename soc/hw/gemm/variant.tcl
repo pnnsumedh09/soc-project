@@ -7,7 +7,16 @@ if {$lanes != 8} { append tag "_l$lanes" }
 if {$bits == 4} { append tag "_sg" }
 if {$bits == 4 && $lanes == 16} { append tag "_co16" }
 append tag "_bw"
+set gemv_only [setting SOC_GEMM_HW_GEMV_ONLY 0]
+if {$gemv_only ni {0 1} || ($gemv_only eq "1" && ($bits != 4 || $lanes != 16))} {
+    error "GEMV-only hardware requires Q4_0 and 16 lanes"
+}
+if {$gemv_only eq "1"} { append tag "_gemvonly" }
 set q4_checker [file join [file dirname [file normalize [info script]]] check_q4.py]
 proc check_q4 {reports mhz} {
-    puts [exec python3 $::q4_checker $reports $mhz 2>@1]
+    if {$::gemv_only eq "1"} {
+        puts [exec python3 $::q4_checker $reports $mhz --gemv-only 2>@1]
+    } else {
+        puts [exec python3 $::q4_checker $reports $mhz 2>@1]
+    }
 }

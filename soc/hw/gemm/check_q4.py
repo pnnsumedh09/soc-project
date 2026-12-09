@@ -15,7 +15,7 @@ def period(root, key):
     return value
 
 
-def measure(reports, mhz):
+def measure(reports, mhz, gemv_only=False):
     top = ET.parse(reports / "soc_gemm_hw_csynth.xml")
     loop = "shared_compute_slots"
     paths = list(reports.glob("*" + loop + "*_csynth.xml"))
@@ -39,9 +39,11 @@ def measure(reports, mhz):
     sg_ii = int(node.findtext("PipelineII"))
     sg_ns = period(epilogue, "EstimatedClockPeriod")
     # Vitis may flatten the outer tile loop into the reported loop name.
-    for name in ("load_shared_quant_blocks", "load_shared_scale_blocks",
-                 "load_compute_quant_blocks", "load_compute_scale_blocks",
-                 "load_compute_quant_tail", "load_compute_scale_tail"):
+    loaders = ("load_compute_quant_blocks", "load_compute_scale_blocks",
+               "load_compute_quant_tail", "load_compute_scale_tail")
+    if not gemv_only:
+        loaders = ("load_shared_quant_blocks", "load_shared_scale_blocks") + loaders
+    for name in loaders:
         paths = list(reports.glob("*" + name + "*_csynth.xml"))
         if len(paths) != 1:
             raise ValueError("missing or ambiguous loader module: " + name)
@@ -61,7 +63,10 @@ def measure(reports, mhz):
 
 
 if __name__ == "__main__":
-    ii, top, loop, sg_ii, sg_ns, ok = measure(Path(sys.argv[1]), int(sys.argv[2]))
+    gemv_only = len(sys.argv) == 4 and sys.argv[3] == "--gemv-only"
+    if len(sys.argv) not in {3, 4} or (len(sys.argv) == 4 and not gemv_only):
+        sys.exit("usage: check_q4.py REPORTS MHz [--gemv-only]")
+    ii, top, loop, sg_ii, sg_ns, ok = measure(Path(sys.argv[1]), int(sys.argv[2]), gemv_only)
     print("shared_compute_slots II=%d top_ns=%s loop_ns=%s" % (ii, top, loop))
     print("swiglu_packets II=%d estimate_ns=%s" % (sg_ii, sg_ns))
     if not ok:

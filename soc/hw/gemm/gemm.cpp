@@ -151,7 +151,7 @@ static void load_shared_quants(
 #pragma HLS INLINE off
 #endif
 #if SOC_GEMM_WEIGHT_BITS == 4
-    if (compute_order) {
+    if (SOC_GEMM_HW_GEMV_ONLY || compute_order) {
         uint32_t full_blocks = (m / SOC_GEMM_HW_N_TILE) * SOC_GEMM_HW_N_TILE * nb;
     load_compute_quant_blocks:
         for (uint32_t block = 0; block < full_blocks; ++block) {
@@ -174,7 +174,7 @@ static void load_shared_quants(
         return;
     }
 #endif
-    const bool row_interleaved = n == 1;
+    const bool row_interleaved = SOC_GEMM_HW_GEMV_ONLY || n == 1;
     uint32_t column_tiles =
         row_interleaved ? 1u : (n + SOC_GEMM_HW_N_TILE - 1) /
                                      SOC_GEMM_HW_N_TILE;
@@ -232,7 +232,7 @@ static void load_shared_scales(
 #pragma HLS INLINE off
 #endif
 #if SOC_GEMM_WEIGHT_BITS == 4
-    if (compute_order) {
+    if (SOC_GEMM_HW_GEMV_ONLY || compute_order) {
         uint32_t full_blocks = (m / SOC_GEMM_HW_N_TILE) * SOC_GEMM_HW_N_TILE * nb;
     load_compute_scale_blocks:
         for (uint32_t block = 0; block < full_blocks; ++block) {
@@ -255,7 +255,7 @@ static void load_shared_scales(
         return;
     }
 #endif
-    const bool row_interleaved = n == 1;
+    const bool row_interleaved = SOC_GEMM_HW_GEMV_ONLY || n == 1;
     uint32_t column_tiles =
         row_interleaved ? 1u : (n + SOC_GEMM_HW_N_TILE - 1) /
                                      SOC_GEMM_HW_N_TILE;
@@ -283,9 +283,9 @@ load_shared_scale_tiles:
 
 static void load_shared_activation_tile(
                  const uint8_t *x_native,
-                 soc_gemm_word x_words[SOC_GEMM_HW_N_TILE]
+                 soc_gemm_word x_words[SOC_GEMM_HW_X_COLUMNS]
                                        [2 * SOC_GEMM_HW_MAX_NB],
-                 float x_scales[SOC_GEMM_HW_N_TILE]
+                 float x_scales[SOC_GEMM_HW_X_COLUMNS]
                                [SOC_GEMM_HW_MAX_NB],
                  uint32_t col_base,
                  uint32_t active_columns,
@@ -295,7 +295,7 @@ static void load_shared_activation_tile(
 #pragma HLS INLINE
 #endif
 load_shared_activation_columns:
-    for (uint32_t lane = 0; lane < SOC_GEMM_HW_N_TILE; ++lane) {
+    for (uint32_t lane = 0; lane < SOC_GEMM_HW_X_COLUMNS; ++lane) {
         if (lane < active_columns) {
             uint32_t x_column_base = (col_base + lane) * nb * 34u;
         load_shared_activation_blocks:
@@ -346,8 +346,8 @@ static void compute_shared_groups(
 #ifndef SOC_GEMM_HW_HOST
 #pragma HLS INLINE off
 #endif
-    soc_gemm_word x_words[SOC_GEMM_HW_N_TILE][2 * SOC_GEMM_HW_MAX_NB];
-    float x_scales[SOC_GEMM_HW_N_TILE][SOC_GEMM_HW_MAX_NB];
+    soc_gemm_word x_words[SOC_GEMM_HW_X_COLUMNS][2 * SOC_GEMM_HW_MAX_NB];
+    float x_scales[SOC_GEMM_HW_X_COLUMNS][SOC_GEMM_HW_MAX_NB];
 #ifndef SOC_GEMM_HW_HOST
 #if SOC_GEMM_LANES == 16
     // Only one column is read per slot. Bank the two activation beats
@@ -359,7 +359,7 @@ static void compute_shared_groups(
 #endif
 #endif
 
-    const bool row_interleaved = n == 1;
+    const bool row_interleaved = SOC_GEMM_HW_GEMV_ONLY || n == 1;
     uint32_t column_tiles =
         row_interleaved ? 1u : (n + SOC_GEMM_HW_N_TILE - 1) /
                                      SOC_GEMM_HW_N_TILE;
@@ -660,7 +660,7 @@ static void run_shared_dataflow(
 #pragma HLS STREAM variable=output_fifo depth=16
 #endif
 
-    const bool row_interleaved = n == 1;
+    const bool row_interleaved = SOC_GEMM_HW_GEMV_ONLY || n == 1;
     uint32_t column_tiles =
         row_interleaved ? 1u : (n + SOC_GEMM_HW_N_TILE - 1) /
                                      SOC_GEMM_HW_N_TILE;
@@ -717,6 +717,10 @@ void soc_gemm_hw(const soc_gemm_word *w_quants,
     const bool fused = (n & SOC_SWIGLU_FLAG) != 0;
     const bool compute_order = (n & SOC_COMPUTE_ORDER_FLAG) != 0;
     n &= ~(SOC_SWIGLU_FLAG | SOC_COMPUTE_ORDER_FLAG);
+    if (SOC_GEMM_HW_GEMV_ONLY && (n != 1 || !compute_order)) {
+        status = SOC_GEMM_HW_BAD_SHAPE;
+        return;
+    }
     if (compute_order && (SOC_GEMM_WEIGHT_BITS != 4 || SOC_GEMM_HW_N_TILE != 16 || n != 1)) {
         status = SOC_GEMM_HW_BAD_SHAPE;
         return;

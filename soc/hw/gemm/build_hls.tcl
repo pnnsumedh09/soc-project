@@ -41,7 +41,7 @@ cd [file dirname $work]
 
 open_project -reset [file tail $work]
 set_top soc_gemm_hw
-set flags "-std=c++11 -ffp-contract=off -DSOC_GEMM_WEIGHT_BITS=$bits -DSOC_GEMM_LANES=$lanes"
+set flags "-std=c++11 -ffp-contract=off -DSOC_GEMM_WEIGHT_BITS=$bits -DSOC_GEMM_LANES=$lanes -DSOC_GEMM_HW_GEMV_ONLY=$gemv_only"
 set design_flags "$flags -I$half_inc"
 add_files "$here/gemm.cpp" -cflags $design_flags
 add_files $half_src -cflags $design_flags

@@ -241,9 +241,24 @@ static void bad_shapes() {
         std::fprintf(stderr, "FAIL bad-shape rejection\n");
         ++failures;
     }
+#if SOC_GEMM_HW_GEMV_ONLY
+    soc_gemm_hw(w.data(), s.data(), x.data(), y.data(),
+                2, 1, 2, status);
+    if (status != SOC_GEMM_HW_BAD_SHAPE || y[0] != 123.0f) {
+        std::fprintf(stderr, "FAIL GEMM rejection\n");
+        ++failures;
+    }
+    soc_gemm_hw(w.data(), s.data(), x.data(), y.data(),
+                2, 1, 1, status);
+    if (status != SOC_GEMM_HW_BAD_SHAPE || y[0] != 123.0f) {
+        std::fprintf(stderr, "FAIL row-order rejection\n");
+        ++failures;
+    }
+#endif
 }
 
 int main() {
+#if !SOC_GEMM_HW_GEMV_ONLY
     const uint32_t shapes[][3] = {
         {1, 1, 1}, {3, 1, 2}, {4, 3, 5},
         {7, 28, 3}, {8, 33, 4}, {5, 152, 2},
@@ -261,6 +276,7 @@ int main() {
     run_shape(6, 3, 17, true);
     run_shape(4, 2, 32, true);
     run_shape(3, 7, 2); // return to ordinary GEMM
+#endif
 #endif
 #if SOC_GEMM_WEIGHT_BITS == 4 && SOC_GEMM_LANES == 16
     std::puts("Compute-order decode tests");

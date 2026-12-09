@@ -24,10 +24,19 @@ typedef ap_uint<128> soc_gemm_word;
 #define SOC_GEMM_LANES 8
 #endif
 
+#ifndef SOC_GEMM_HW_GEMV_ONLY
+#define SOC_GEMM_HW_GEMV_ONLY 0
+#endif
+
+#if SOC_GEMM_HW_GEMV_ONLY && (SOC_GEMM_WEIGHT_BITS != 4 || SOC_GEMM_LANES != 16)
+#error "GEMV-only hardware requires Q4_0 and 16 lanes"
+#endif
+
 enum {
     SOC_GEMM_HW_MAX_NB = 152,
     SOC_GEMM_HW_MAX_M = 151936,
     SOC_GEMM_HW_N_TILE = SOC_GEMM_LANES,
+    SOC_GEMM_HW_X_COLUMNS = SOC_GEMM_HW_GEMV_ONLY ? 1 : SOC_GEMM_HW_N_TILE,
     SOC_GEMM_HW_PREFETCH_ROWS = 16,
     // Provisional until the benchmark shape logger gives the real maximum N.
     SOC_GEMM_HW_MAX_N = 4096,
